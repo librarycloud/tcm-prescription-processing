@@ -327,8 +327,8 @@ public struct PrescriptionEditView: View {
         if selectedSourceId == nil, let firstSrc = sources.first {
             selectedSourceId = firstSrc.id
         }
-        if selectedStoreId == nil, let firstStore = stores.first {
-            selectedStoreId = firstStore.id
+        if selectedStoreId == nil {
+            selectedStoreId = SessionManager.shared.selectedStoreId ?? stores.first?.id
         }
         
         if currentTaskID == taskID { isLoading = false }

@@ -3,6 +3,16 @@ import UIKit
 import Observation
 import StoreKit
 
+public extension Bundle {
+    static var appVersion: String {
+        main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+    }
+
+    static var appBuild: String {
+        main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+    }
+}
+
 public struct AppUpdateInfo: Decodable {
     public let hasUpdate: Bool
     public let updateType: String?
@@ -75,29 +85,13 @@ public class UpdateManager {
         self.isChecking = true
         defer { self.isChecking = false }
         
-        let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let currentVersion = Bundle.appVersion
         
-        // 直接用 App Store 数字 ID 查询，无需 country 参数（数字 ID 全球唯一）
-        // App Store id: 6815532478
-        var components = URLComponents(string: "https://itunes.apple.com/lookup")
-        components?.queryItems = [
-            URLQueryItem(name: "id", value: "6815532478")
-        ]
-        guard let url = components?.url else {
-            throw URLError(.badURL)
+        let preferredCountry = Locale.current.region?.identifier.lowercased() ?? "cn"
+        var results = try await lookupAppStore(country: preferredCountry)
+        if results.isEmpty && preferredCountry != "cn" {
+            results = try await lookupAppStore(country: "cn")
         }
-        
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        
-        let (data, response) = try await URLSession.shared.data(for: request)
-        
-        guard let httpRes = response as? HTTPURLResponse, httpRes.statusCode == 200 else {
-            throw URLError(.badServerResponse)
-        }
-        
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let results = json?["results"] as? [[String: Any]] ?? []
         
         if let appInfo = results.first,
            let storeVersion = appInfo["version"] as? String,
@@ -135,5 +129,24 @@ public class UpdateManager {
             self.updateInfo = resData
             return resData
         }
+    }
+
+    private func lookupAppStore(country: String) async throws -> [[String: Any]] {
+        var components = URLComponents(string: "https://itunes.apple.com/lookup")
+        components?.queryItems = [
+            URLQueryItem(name: "id", value: "6815532478"),
+            URLQueryItem(name: "country", value: country)
+        ]
+        guard let url = components?.url else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let httpRes = response as? HTTPURLResponse, httpRes.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return json?["results"] as? [[String: Any]] ?? []
     }
 }

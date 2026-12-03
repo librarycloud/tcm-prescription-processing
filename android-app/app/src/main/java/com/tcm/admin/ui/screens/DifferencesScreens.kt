@@ -19,6 +19,7 @@ import com.tcm.admin.ui.viewmodels.DifferencesViewModel
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,7 +73,10 @@ internal fun DifferencesScreen(
     listState: LazyListState = rememberLazyListState(),
     viewModel: DifferencesViewModel = hiltViewModel(),
 ) {
+    val isSuperAdmin = user?.optInt("role", -1) == 0
     val isStoreStaff = user?.optInt("role", -1) == 3
+    val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
+    val stores by StoreScope.stores.collectAsStateWithLifecycle()
     val tab by viewModel.tab.collectAsStateWithLifecycle()
     val registerProducts by viewModel.registerProducts.collectAsStateWithLifecycle()
     val items = viewModel.differencesFlow.collectAsLazyPagingItems()
@@ -81,6 +85,9 @@ internal fun DifferencesScreen(
     var writeOffQuantity by remember { mutableStateOf("") }
     var registerVisible by remember { mutableStateOf(false) }
     var registerType by remember { mutableStateOf("PRE_RECEIPT") }
+    var registerStoreId by remember(registerVisible, selectedStoreId, stores) {
+        mutableStateOf(selectedStoreId ?: stores.firstOrNull()?.optInt("id"))
+    }
     var registerProduct by remember { mutableStateOf<JSONObject?>(null) }
     var registerQuantity by remember { mutableStateOf("") }
     var registerKeyword by remember { mutableStateOf("") }
@@ -95,8 +102,11 @@ internal fun DifferencesScreen(
         }
     }
 
-    LaunchedEffect(registerVisible) {
-        if (registerVisible) viewModel.loadRegisterProducts()
+    LaunchedEffect(registerVisible, registerStoreId) {
+        if (registerVisible) {
+            registerProduct = null
+            viewModel.loadRegisterProducts(if (isSuperAdmin) registerStoreId else null)
+        }
     }
 
     val isRefreshing = items.loadState.refresh is LoadState.Loading
@@ -345,6 +355,20 @@ internal fun DifferencesScreen(
             title = { Text("登记库存差异") },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    if (isSuperAdmin && stores.size > 1) {
+                        Text("所属门店 *", color = Ink, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            stores.forEach { store ->
+                                val sid = store.optInt("id")
+                                SegmentedButton(store.displayField("name", "门店"), registerStoreId == sid, onClick = { registerStoreId = sid })
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("PRE_RECEIPT" to "先到货", "PRE_SHIPMENT" to "先出货").forEach { (key, label) ->
                             SegmentedButton(label, registerType == key, onClick = { registerType = key })
@@ -386,26 +410,26 @@ internal fun DifferencesScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = registerProduct != null && registerQuantity.toDoubleOrNull()?.let { it > 0 } == true,
+                    enabled = registerProduct != null && registerQuantity.toDoubleOrNull()?.let { it > 0 } == true && (!isSuperAdmin || registerStoreId != null),
                     onClick = {
                         val product = registerProduct
                         if (product != null) {
                             scope.launch {
                                 runCatching {
                                     withContext(Dispatchers.IO) {
-                                        ApiClient.registerDifference(
-                                            JSONObject()
-                                                .put("operationType", registerType)
-                                                .put("businessDate", serverToday().toString())
-                                                .put(
-                                                    "items",
-                                                    JSONArray().put(
-                                                        JSONObject()
-                                                            .put("productId", product.optInt("id"))
-                                                            .put("quantity", registerQuantity.toDouble()),
-                                                    ),
+                                        val payload = JSONObject()
+                                            .put("operationType", registerType)
+                                            .put("businessDate", serverToday().toString())
+                                            .put(
+                                                "items",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("productId", product.optInt("id"))
+                                                        .put("quantity", registerQuantity.toDouble()),
                                                 ),
-                                        )
+                                            )
+                                        if (isSuperAdmin) registerStoreId?.let { payload.put("storeId", it) }
+                                        ApiClient.registerDifference(payload)
                                     }
                                 }.onSuccess {
                                     registerVisible = false

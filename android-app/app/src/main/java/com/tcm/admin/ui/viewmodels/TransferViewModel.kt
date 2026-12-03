@@ -7,6 +7,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.tcm.admin.ApiClient
+import com.tcm.admin.StoreScope
 import com.tcm.admin.data.paging.TransfersPagingSource
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +29,6 @@ internal class TransferViewModel @Inject constructor(
     val keyword = MutableStateFlow("")
     val statusFilter = MutableStateFlow<Int?>(null)
     val overdueOnly = MutableStateFlow(false)
-    val selectedStoreId = MutableStateFlow<Int?>(null)
 
     val stores = MutableStateFlow<List<JSONObject>>(emptyList())
     val stats = MutableStateFlow<JSONObject?>(null)
@@ -36,7 +36,7 @@ internal class TransferViewModel @Inject constructor(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val transfersFlow: Flow<PagingData<JSONObject>> = combine(
-        keyword, statusFilter, overdueOnly, selectedStoreId
+        keyword, statusFilter, overdueOnly, StoreScope.selectedStoreId
     ) { kw, st, od, sid ->
         TransferFilterParams(kw, st, od, sid)
     }.flatMapLatest { params ->

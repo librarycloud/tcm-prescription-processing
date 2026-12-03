@@ -276,6 +276,11 @@ public struct PackageFormView: View {
                     Button("取消") { dismiss() }
                 }
             }
+            .fullScreenCover(isPresented: $isScannerShowing) {
+                LiveScannerView(enableOCR: false) { scanned in
+                    tracking = extractExpressTrackingNo(scanned)
+                }
+            }
 
         }
     }
@@ -288,7 +293,7 @@ public struct PackageFormView: View {
         
         Task {
             do {
-                let payload: [String: Any] = [
+                var payload: [String: Any] = [
                     "itemName": itemName.trimmingCharacters(in: .whitespacesAndNewlines),
                     "itemInfo": itemInfo.trimmingCharacters(in: .whitespacesAndNewlines),
                     "receiverName": receiverName.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -296,6 +301,9 @@ public struct PackageFormView: View {
                     "pickupMethod": method,
                     "expressTrackingNo": tracking.trimmingCharacters(in: .whitespacesAndNewlines)
                 ]
+                if !isEdit, let sid = SessionManager.shared.selectedStoreId {
+                    payload["storeId"] = sid
+                }
                 
                 if isEdit, let pkg = initial {
                     _ = try await ApiClient.shared.updatePackage(id: pkg.id, payload: payload)
@@ -331,10 +339,16 @@ public struct PackageVerifyView: View {
     @State private var signedQrContent: String? = nil
     @State private var selectedMethod = 0 // 0: 自提, 1: 跑腿, 2: 快递
     @State private var expressTrackingNo = ""
+    private enum VerifyScanTarget: Identifiable {
+        case pickupCode
+        case tracking
+        var id: Self { self }
+    }
+
     @State private var isVerifying = false
     @State private var verifiedPackage: PackageModel? = nil
     @State private var errorMessage: String? = nil
-    @State private var isScannerShowing = false
+    @State private var scanTarget: VerifyScanTarget? = nil
     @State private var pickupProxyName = ""
     @State private var pickupProxyPhone = ""
     @State private var selectedRelatedIds: Set<Int> = []
@@ -357,7 +371,7 @@ public struct PackageVerifyView: View {
                             Text("取货凭证核销")
                                 .scaledFont(16, weight: .bold)
                             Spacer()
-                            Button(action: { isScannerShowing = true }) {
+                            Button(action: { scanTarget = .pickupCode }) {
                                 HStack(spacing: 4) {
                                     Image(systemName: "qrcode.viewfinder")
                                     Text("扫码填入")
@@ -441,7 +455,7 @@ public struct PackageVerifyView: View {
                             HStack {
                                 TextField("输入或扫描快递单号 *", text: $expressTrackingNo)
                                     .scaledFont(14)
-                                Button(action: { isScannerShowing = true }) {
+                                Button(action: { scanTarget = .tracking }) {
                                     Image(systemName: "barcode.viewfinder")
                                         .foregroundStyle(Color.appPrimary)
                                 }
@@ -512,6 +526,16 @@ public struct PackageVerifyView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             parseInitialCode(initialCode)
+        }
+        .fullScreenCover(item: $scanTarget) { target in
+            LiveScannerView(enableOCR: false) { scanned in
+                switch target {
+                case .pickupCode:
+                    parseInitialCode(scanned)
+                case .tracking:
+                    expressTrackingNo = extractExpressTrackingNo(scanned)
+                }
+            }
         }
 
     }
@@ -761,7 +785,7 @@ public struct PackageDetailView: View {
             await loadDetail()
         }
         .refreshable {
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/packages/\(id)"])
             await loadDetail()
         }
         .sheet(isPresented: $isEditSheetShowing) {

@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 public struct E6ImportsView: View {
     @Bindable private var router = Router.shared
+    var session = SessionManager.shared
     @State private var searchText = ""
     @State private var selectedStatus: Int? = nil
     @State private var orderDate: String = E6ImportsView.dateFormatter.string(from: Date())
@@ -416,7 +417,7 @@ public struct E6ImportsView: View {
                         .padding(.bottom, selectedIds.isEmpty ? 0 : 64)
                     }
                     .refreshable {
-                        ApiClient.shared.clearResponseCache()
+                        ApiClient.shared.invalidateCache(prefixes: ["/admin/e6/imports"])
                         page = 1
                         hasMore = true
                         await loadE6Imports(isLoadMore: false)
@@ -521,6 +522,9 @@ public struct E6ImportsView: View {
             }
             .presentationDetents([.height(450)])
         }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            startLoadE6Imports()
+        }
         .scrollDismissesKeyboard(.interactively)
         .task {
             await loadE6Imports()
@@ -528,8 +532,7 @@ public struct E6ImportsView: View {
         .onDisappear {
             loadTask?.cancel()
         }
-        .navigationTitle("E6诊所处方导入")
-        .navigationBarTitleDisplayMode(.inline)
+        .storeScopedToolbar(title: "E6诊所处方导入")
     }
     
     private func startLoadE6Imports() {
@@ -565,6 +568,7 @@ public struct E6ImportsView: View {
                 keyword: searchText.trimmingCharacters(in: .whitespacesAndNewlines),
                 status: selectedStatus,
                 orderDate: orderDate,
+                storeId: session.selectedStoreId,
                 page: page,
                 pageSize: 20
             )
@@ -1486,7 +1490,7 @@ public struct E6ImportDetailView: View {
         }
         .task { await loadDetail() }
         .refreshable {
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/e6/imports/\(id)"])
             await loadDetail()
         }
     }

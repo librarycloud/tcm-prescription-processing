@@ -120,8 +120,7 @@ struct ProfileView: View {
     }
     
     private var appVersion: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.5.0"
-        return "V\(version)"
+        return "V\(Bundle.appVersion)"
     }
     
     private var displayName: String {

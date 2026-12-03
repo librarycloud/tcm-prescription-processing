@@ -3,9 +3,8 @@ import SwiftUI
 @MainActor
 public struct StocktakingView: View {
     @Bindable private var router = Router.shared
+    var session = SessionManager.shared
     @State private var stocktakings: [StocktakingModel] = []
-    @State private var stores: [StoreItem] = []
-    @State private var selectedStoreId: Int? = nil
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
     @State private var isCreateSheetPresented = false
@@ -82,33 +81,6 @@ public struct StocktakingView: View {
                         .clipShape(.rect(cornerRadius: 8))
                     }
                 }
-                
-                // 门店筛选
-                if stores.count > 1 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            SegmentedButton(
-                                label: "全部门店",
-                                isSelected: selectedStoreId == nil,
-                                action: {
-                                    selectedStoreId = nil
-                                    startLoadStocktakings()
-                                }
-                            )
-                            
-                            ForEach(stores) { st in
-                                SegmentedButton(
-                                    label: st.name,
-                                    isSelected: selectedStoreId == st.id,
-                                    action: {
-                                        selectedStoreId = st.id
-                                        startLoadStocktakings()
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
@@ -122,7 +94,18 @@ public struct StocktakingView: View {
                     .background(Color.pageBackground.ignoresSafeArea(.all))
             } else if let error = errorMessage {
                 Spacer()
-                Text(error).foregroundStyle(Color.danger).scaledFont(14).padding()
+                VStack(spacing: 10) {
+                    Text(error)
+                        .foregroundStyle(Color.danger)
+                        .scaledFont(14)
+                        .multilineTextAlignment(.center)
+                    Button("点击重试") {
+                        startLoadStocktakings()
+                    }
+                    .scaledFont(14, weight: .bold)
+                    .foregroundStyle(Color.appPrimary)
+                }
+                .padding()
                 Spacer()
             } else if stocktakings.isEmpty {
                 Spacer()
@@ -192,35 +175,30 @@ public struct StocktakingView: View {
                     .padding(16)
                 }
                 .refreshable {
-                    ApiClient.shared.clearResponseCache()
+                    ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
                     await loadStocktakings()
                 }
                 
             }
         }
         .sheet(isPresented: $isCreateSheetPresented) {
-            CreateGoodsCheckSheet(stores: stores) {
+            CreateGoodsCheckSheet(stores: session.stores) {
                 startLoadStocktakings()
             }
         }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            startLoadStocktakings()
+        }
         .scrollDismissesKeyboard(.interactively)
         .task {
-            async let fetchedStores: () = loadStores()
-            async let fetchedChecks: () = loadStocktakings()
-            _ = await (fetchedStores, fetchedChecks)
+            await session.loadStoresIfNeeded()
+            await loadStocktakings()
         }
         .onDisappear {
             loadTask?.cancel()
         }
         .background(Color.pageBackground.ignoresSafeArea(.all))
-        .navigationTitle("商品盘点")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-    
-    private func loadStores() async {
-        do {
-            self.stores = try await ApiClient.shared.fetchStores()
-        } catch { print("Failed to load stores: \(error)") }
+        .storeScopedToolbar(title: "商品盘点")
     }
     
     private func startLoadStocktakings() {
@@ -232,8 +210,9 @@ public struct StocktakingView: View {
         let taskID = UUID()
         currentTaskID = taskID
         isLoading = true
+        errorMessage = nil
         do {
-            let result = try await ApiClient.shared.fetchStocktakings(storeId: selectedStoreId)
+            let result = try await ApiClient.shared.fetchStocktakings(storeId: session.selectedStoreId)
             guard !Task.isCancelled else { return }
             self.stocktakings = result
         } catch {
@@ -305,6 +284,11 @@ struct CreateGoodsCheckSheet: View {
                     Section {
                         Text(err).foregroundStyle(Color.danger).scaledFont(13)
                     }
+                }
+            }
+            .onAppear {
+                if selectedStoreId == nil {
+                    selectedStoreId = SessionManager.shared.selectedStoreId ?? stores.first?.id
                 }
             }
             .navigationTitle("新建盘点单")
@@ -798,7 +782,7 @@ public struct StocktakingDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadDetail() }
         .refreshable {
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check/\(checkId)"])
             await loadDetail()
         }
     }
@@ -829,6 +813,7 @@ public struct StocktakingDetailView: View {
         let taskID = UUID()
         currentTaskID = taskID
         isLoading = true
+        errorMessage = nil
         do {
             let filterParam = itemFilter == "all" ? "" : (itemFilter == "diff" ? "adjustment" : itemFilter)
             self.detail = try await ApiClient.shared.fetchStocktakingDetail(id: checkId, status: filterParam)

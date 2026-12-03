@@ -2,10 +2,9 @@ import SwiftUI
 
 @MainActor
 struct InventoryView: View {
+    var session = SessionManager.shared
     @AppStorage("inventory_search_history") private var searchHistoryString: String = ""
     @State private var searchText = ""
-    @State private var selectedStoreId: Int? = nil
-    @State private var stores: [StoreItem] = []
     @State private var items: [InventoryItem] = []
     @State private var selectedProduct: InventoryItem? = nil // 1:1 对齐 Android selectedProduct
     @State private var isLoading = false
@@ -72,7 +71,6 @@ struct InventoryView: View {
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 16)
                             Button("点击重试") {
-                                ApiClient.shared.clearResponseCache()
                                 Task { await loadInventory(allowAutoNavigate: false) }
                             }
                             .scaledFont(14, weight: .bold)
@@ -96,7 +94,6 @@ struct InventoryView: View {
                                     .foregroundStyle(Color.muted)
                                 
                                 Button(action: {
-                                    ApiClient.shared.clearResponseCache()
                                     Router.shared.presentScanner(enableOCR: true)
                                 }) {
                                     HStack(spacing: 6) {
@@ -148,7 +145,6 @@ struct InventoryView: View {
                             self.lastSearchedTerm = ""
                             return
                         }
-                        ApiClient.shared.clearResponseCache()
                         addSearchHistory(term)
                         lastSearchedTerm = term
                         hasAutoNavigated = false
@@ -156,7 +152,6 @@ struct InventoryView: View {
                         searchTask = Task { await loadInventory(allowAutoNavigate: true) }
                     },
                     onScan: {
-                        ApiClient.shared.clearResponseCache()
                         Router.shared.presentScanner(enableOCR: true)
                     }
                 )
@@ -184,7 +179,6 @@ struct InventoryView: View {
                             do {
                                 try await Task.sleep(nanoseconds: 300_000_000)
                                 if !Task.isCancelled {
-                                    ApiClient.shared.clearResponseCache()
                                     lastSearchedTerm = term
                                     await loadInventory(allowAutoNavigate: true)
                                 }
@@ -231,42 +225,6 @@ struct InventoryView: View {
                         }
                     }
                     .padding(.top, 2)
-                }
-                
-                // 2. 门店筛选区 (当 stores > 1 且未选中商品时展示)
-                if stores.count > 1 && selectedProduct == nil {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            SegmentedButton(
-                                label: "全部门店",
-                                isSelected: selectedStoreId == nil,
-                                action: {
-                                    selectedStoreId = nil
-                                    hasAutoNavigated = false
-                                    let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !term.isEmpty {
-                                        Task { await loadInventory(allowAutoNavigate: false) }
-                                    }
-                                }
-                            )
-                            
-                            ForEach(stores) { store in
-                                SegmentedButton(
-                                    label: store.name,
-                                    isSelected: selectedStoreId == store.id,
-                                    action: {
-                                        selectedStoreId = store.id
-                                        hasAutoNavigated = false
-                                        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        if !term.isEmpty {
-                                            Task { await loadInventory(allowAutoNavigate: false) }
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 2)
-                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -324,10 +282,9 @@ struct InventoryView: View {
                 }
             }
             .refreshable {
-                ApiClient.shared.clearResponseCache()
                 if let product = selectedProduct {
                     if let keyword = product.productCode ?? product.barcode {
-                        if let res = try? await ApiClient.shared.fetchInventory(keyword: keyword, storeId: selectedStoreId) {
+                        if let res = try? await ApiClient.shared.fetchInventory(keyword: keyword, storeId: session.selectedStoreId) {
                             if let updated = res.first(where: { $0.id == product.id }) {
                                 self.selectedProduct = updated
                             }
@@ -342,7 +299,6 @@ struct InventoryView: View {
         .scrollDismissesKeyboard(.interactively)
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("SearchInventoryByBarcode"))) { notif in
             if let code = notif.object as? String, !code.isEmpty {
-                ApiClient.shared.clearResponseCache()
                 self.hasAutoNavigated = false
                 self.lastSearchedTerm = code
                 self.searchText = code
@@ -351,6 +307,15 @@ struct InventoryView: View {
                 self.searchTask = Task {
                     await self.loadInventory(allowAutoNavigate: true)
                 }
+            }
+        }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            selectedProduct = nil
+            hasAutoNavigated = false
+            let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !term.isEmpty {
+                searchTask?.cancel()
+                searchTask = Task { await loadInventory(allowAutoNavigate: false) }
             }
         }
         .task {
@@ -577,12 +542,6 @@ struct InventoryView: View {
     }
     
     private func loadInitialData() async {
-        if let storesResult = try? await ApiClient.shared.fetchStores() {
-            self.stores = storesResult
-            if storesResult.count == 1 && selectedStoreId == nil {
-                self.selectedStoreId = storesResult.first?.id
-            }
-        }
         guard items.isEmpty else { return }
         
         let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -613,7 +572,7 @@ struct InventoryView: View {
         }
         
         do {
-            let res = try await ApiClient.shared.fetchInventory(keyword: term, storeId: selectedStoreId)
+            let res = try await ApiClient.shared.fetchInventory(keyword: term, storeId: session.selectedStoreId)
             guard !Task.isCancelled else { return }
             guard currentTaskID == taskID else { return }
             if allowAutoNavigate && res.count == 1 && !term.isEmpty {

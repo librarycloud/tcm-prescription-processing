@@ -24,24 +24,20 @@ public struct WorkflowOperationView: View {
     @State private var photoViewerScale: CGFloat = 1.0
     @State private var photoViewerOffset: CGSize = .zero
     
-    // 设备扫码/手动录入弹窗
-    @State private var isInputtingEquipment = false
-    @State private var equipmentInputPrompt = ""
-    @State private var equipmentInputCode = ""
-    @State private var pendingScanAction: String? = nil // "soaking", "decoction_<portion>", "packaging_<usageId>", "fault_swap"
-    
+    @State private var pendingScanAction: String? = nil // "soaking", "decoction_<portion>", "packaging_<usageId>"
+
     // 异常处理状态
     @State private var exceptionTargetUsage: WorkflowEquipmentUsageItem? = nil
     @State private var showExceptionActionSheet = false
     @State private var showVoidDialog = false
     @State private var showFaultDialog = false
+    @State private var showFaultScanner = false
     @State private var exceptionReason = ""
     @State private var faultNewEquipmentCode = ""
     
     // 完成加工与生成包裹弹窗
     @State private var showFinishDialog = false
     @State private var createPackageImmediately = true
-    @State private var showGeneratePackageDialog = false
     
     // 设备占用提示
     @State private var showOccupiedDialog = false
@@ -236,7 +232,7 @@ public struct WorkflowOperationView: View {
                 await loadWorkflow()
             }
             .refreshable {
-                ApiClient.shared.clearResponseCache()
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/processing-plans/\(planId)"])
                 await loadWorkflow()
             }
             
@@ -279,15 +275,6 @@ public struct WorkflowOperationView: View {
             .ignoresSafeArea()
         }
         
-        // 扫码/手动输入设备编号弹窗
-        .alert(equipmentInputPrompt, isPresented: $isInputtingEquipment) {
-            Button("确认提交") {
-                submitScannedEquipment(code: equipmentInputCode)
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("请输入或确认设备编号 (如: JP01, JY02, BZ01)")
-        }
         // 异常处理操作选择 Sheet
         .confirmationDialog("工序异常处理", isPresented: $showExceptionActionSheet, titleVisibility: .visible) {
             Button("撤销误扫") {
@@ -311,6 +298,55 @@ public struct WorkflowOperationView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("确认撤销此设备的本次使用记录吗？此操作不可逆。")
+        }
+        // 设备故障换机弹窗
+        .sheet(isPresented: $showFaultDialog) {
+            NavigationStack {
+                Form {
+                    if let target = exceptionTargetUsage {
+                        Section(header: Text("当前故障设备")) {
+                            Text("第 \(target.portionNo ?? 1) 组 · \(target.equipment?.name ?? "设备") (\(target.equipment?.equipmentNo ?? "-"))")
+                                .scaledFont(14, weight: .medium)
+                        }
+                    }
+                    Section(header: Text("接替设备编号 *")) {
+                        HStack {
+                            TextField("输入或扫描新设备编号", text: $faultNewEquipmentCode)
+                                .autocapitalization(.allCharacters)
+                                .disableAutocorrection(true)
+                            Button(action: { showFaultScanner = true }) {
+                                Image(systemName: "qrcode.viewfinder")
+                                    .foregroundStyle(Color.appPrimary)
+                                    .scaledFont(20)
+                            }
+                        }
+                    }
+                    Section(header: Text("故障说明")) {
+                        TextField("例如：设备加热异常（选填）", text: $exceptionReason)
+                    }
+                }
+                .navigationTitle("设备故障换机")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") {
+                            showFaultDialog = false
+                            exceptionTargetUsage = nil
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("确认换机") {
+                            submitFaultTransfer()
+                        }
+                        .disabled(faultNewEquipmentCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
+                    }
+                }
+                .fullScreenCover(isPresented: $showFaultScanner) {
+                    LiveScannerView(enableOCR: false) { code in
+                        faultNewEquipmentCode = code.replacingOccurrences(of: "TCM:EQUIPMENT:1:", with: "")
+                    }
+                }
+            }
         }
         // 完成加工确认弹窗
         .alert("完成加工确认", isPresented: $showFinishDialog) {
@@ -1118,6 +1154,31 @@ public struct WorkflowOperationView: View {
                 await loadWorkflow()
             } catch {
                 errorMessage = "撤销失败: \(error.localizedDescription)"
+            }
+            isBusy = false
+            exceptionTargetUsage = nil
+        }
+    }
+
+    private func submitFaultTransfer() {
+        guard let target = exceptionTargetUsage else { return }
+        let newCode = faultNewEquipmentCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newCode.isEmpty, !isBusy else { return }
+        isBusy = true
+        let reason = exceptionReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            do {
+                try await ApiClient.shared.transferFaultyEquipment(
+                    planId: planId,
+                    usageId: target.id,
+                    reason: reason.isEmpty ? "设备故障换机" : reason,
+                    equipmentCode: newCode
+                )
+                NotificationCenter.default.post(name: NSNotification.Name("ListNeedsRefresh_Processing"), object: nil)
+                showFaultDialog = false
+                await loadWorkflow()
+            } catch {
+                errorMessage = "故障换机失败: \(error.localizedDescription)"
             }
             isBusy = false
             exceptionTargetUsage = nil

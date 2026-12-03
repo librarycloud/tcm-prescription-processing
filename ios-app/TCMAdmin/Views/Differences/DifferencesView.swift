@@ -280,15 +280,18 @@ public struct DifferencesView: View {
             .padding(16)
         }
         .onChange(of: selectedTab) { _, _ in NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil) }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil)
+            startLoadData()
+        }
         .background(Color.pageBackground.ignoresSafeArea(.all))
-        .navigationTitle("库存差异")
-        .navigationBarTitleDisplayMode(.inline)
+        .storeScopedToolbar(title: "库存差异")
         .scrollDismissesKeyboard(.interactively)
         .task {
             await loadData()
         }
         .refreshable {
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/product-differences", "/admin/products"])
             await loadData()
         }
         
@@ -372,9 +375,10 @@ public struct DifferencesView: View {
         hasMoreLogs = true
         
         do {
-            async let fetchStats = ApiClient.shared.fetchDifferenceStats()
-            async let fetchProds = ApiClient.shared.fetchDifferences(page: 1)
-            async let fetchLgs = ApiClient.shared.fetchDifferenceLogs(page: 1)
+            let sid = session.selectedStoreId
+            async let fetchStats = ApiClient.shared.fetchDifferenceStats(storeId: sid)
+            async let fetchProds = ApiClient.shared.fetchDifferences(storeId: sid, page: 1)
+            async let fetchLgs = ApiClient.shared.fetchDifferenceLogs(storeId: sid, page: 1)
             
             let (loadedStats, loadedProds, loadedLogs) = try await (fetchStats, fetchProds, fetchLgs)
             guard !Task.isCancelled else { return }
@@ -395,7 +399,7 @@ public struct DifferencesView: View {
         isLoadingMore = true
         productsPage += 1
         do {
-            let newProds = try await ApiClient.shared.fetchDifferences(page: productsPage)
+            let newProds = try await ApiClient.shared.fetchDifferences(storeId: session.selectedStoreId, page: productsPage)
             if newProds.count < 30 { hasMoreProducts = false }
             self.products.append(contentsOf: newProds)
         } catch {
@@ -409,7 +413,7 @@ public struct DifferencesView: View {
         isLoadingMore = true
         logsPage += 1
         do {
-            let newLogs = try await ApiClient.shared.fetchDifferenceLogs(page: logsPage)
+            let newLogs = try await ApiClient.shared.fetchDifferenceLogs(storeId: session.selectedStoreId, page: logsPage)
             if newLogs.count < 20 { hasMoreLogs = false }
             self.logs.append(contentsOf: newLogs)
         } catch {
@@ -458,7 +462,9 @@ public struct RegisterDifferenceSheet: View {
     public let onSaved: () -> Void
     
     @Environment(\.dismiss) private var dismiss
+    private var session = SessionManager.shared
     @State private var registerType: String = "PRE_RECEIPT" // PRE_RECEIPT: 先到货, PRE_SHIPMENT: 先出货
+    @State private var registerStoreId: Int? = SessionManager.shared.selectedStoreId ?? SessionManager.shared.stores.first?.id
     @FocusState private var isKeywordFocused: Bool
 
     @State private var keyword: String = ""
@@ -496,6 +502,23 @@ public struct RegisterDifferenceSheet: View {
                                 .scaledFont(16, weight: .bold)
                             
                             Divider().foregroundStyle(Color.cardBorder)
+                            
+                            if session.isSuperAdmin && session.stores.count > 1 {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("所属门店 *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 8) {
+                                            ForEach(session.stores) { store in
+                                                SegmentedButton(label: store.name, isSelected: registerStoreId == store.id) {
+                                                    registerStoreId = store.id
+                                                    selectedProduct = nil
+                                                    Task { await loadCatalog() }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             
                             // 差异类型切换
                             HStack(spacing: 8) {
@@ -615,18 +638,22 @@ public struct RegisterDifferenceSheet: View {
                 }
             }
             .task {
+                await session.loadStoresIfNeeded()
+                if registerStoreId == nil {
+                    registerStoreId = session.selectedStoreId ?? session.stores.first?.id
+                }
                 await loadCatalog()
             }
         }
     }
     
     private var canSubmit: Bool {
-        selectedProduct != nil && (Double(quantityText) ?? 0.0) > 0 && !isSubmitting
+        selectedProduct != nil && (Double(quantityText) ?? 0.0) > 0 && (!session.isSuperAdmin || registerStoreId != nil) && !isSubmitting
     }
     
     private func loadCatalog() async {
         isLoadingCatalog = true
-        catalog = (try? await ApiClient.shared.fetchProductCatalog()) ?? []
+        catalog = (try? await ApiClient.shared.fetchProductCatalog(storeId: session.isSuperAdmin ? registerStoreId : nil)) ?? []
         isLoadingCatalog = false
     }
     
@@ -642,7 +669,7 @@ public struct RegisterDifferenceSheet: View {
                 formatter.dateFormat = "yyyy-MM-dd"
                 let todayStr = formatter.string(from: Date())
                 
-                let payload: [String: Any] = [
+                var payload: [String: Any] = [
                     "operationType": registerType,
                     "businessDate": todayStr,
                     "items": [
@@ -652,6 +679,9 @@ public struct RegisterDifferenceSheet: View {
                         ]
                     ]
                 ]
+                if session.isSuperAdmin, let sid = registerStoreId {
+                    payload["storeId"] = sid
+                }
                 try await ApiClient.shared.registerDifference(payload: payload)
                 await MainActor.run {
                     isSubmitting = false

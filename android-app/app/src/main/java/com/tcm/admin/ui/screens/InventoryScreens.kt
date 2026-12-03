@@ -100,9 +100,8 @@ internal fun InventoryScreen(
 ) {
     val showStore = user?.optInt("role", -1) == 0
     val query by viewModel.query.collectAsStateWithLifecycle()
-    val selectedStoreId by viewModel.selectedStoreId.collectAsStateWithLifecycle()
+    val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
     val selectedProduct by viewModel.selectedProduct.collectAsStateWithLifecycle()
-    val stores by viewModel.stores.collectAsStateWithLifecycle()
 
     val products = viewModel.productsFlow.collectAsLazyPagingItems()
 
@@ -211,14 +210,9 @@ internal fun InventoryScreen(
         }
     }
 
-    LaunchedEffect(showStore) {
-        if (showStore) viewModel.loadStores()
-    }
-
-    LaunchedEffect(stores) {
-        if (showStore && stores.size == 1 && selectedStoreId == null) {
-            viewModel.selectedStoreId.value = stores.first().optInt("id")
-        }
+    LaunchedEffect(selectedStoreId) {
+        viewModel.selectedProduct.value = null
+        hasAutoNavigated = false
     }
 
     BackHandler(enabled = selectedProduct != null) {
@@ -288,27 +282,6 @@ internal fun InventoryScreen(
                         products.refresh()
                     },
                     onClear = ::clearSearchHistory,
-                )
-            }
-        }
-
-        // Store selection filter chips
-        if (showStore && stores.size > 1 && selectedProduct == null) {
-            item(key = "store_chips") {
-                Spacer(Modifier.height(10.dp))
-                StoreChipsRow(
-                    stores = stores,
-                    selectedStoreId = selectedStoreId?.toString().orEmpty(),
-                    onSelectStore = { id ->
-                        keyboardController?.hide()
-                        focusManager.clearFocus(force = false)
-                        viewModel.selectedStoreId.value = id.toIntOrNull()
-                        if (query.isNotBlank()) {
-                            viewModel.selectedProduct.value = null
-                            hasAutoNavigated = false
-                            products.refresh()
-                        }
-                    },
                 )
             }
         }

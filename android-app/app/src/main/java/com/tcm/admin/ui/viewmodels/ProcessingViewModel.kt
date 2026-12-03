@@ -8,6 +8,7 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.tcm.admin.ApiClient
 import com.tcm.admin.PackageItem
+import com.tcm.admin.StoreScope
 import com.tcm.admin.data.paging.ProcessingPickupPagingSource
 import com.tcm.admin.data.paging.ProcessingPlansPagingSource
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -32,21 +33,16 @@ internal class ProcessingViewModel @Inject constructor(
     // Plans Filters
     val activeView = MutableStateFlow("today-all")
     val plansKeyword = MutableStateFlow("")
-    val plansStoreId = MutableStateFlow<Int?>(null)
 
     // Pickup Filters
     val pickupStatus = MutableStateFlow(0)
     val pickupKeyword = MutableStateFlow("")
-    val pickupStoreId = MutableStateFlow<Int?>(null)
 
     val stats = MutableStateFlow<JSONObject?>(null)
-    
-    val stores = MutableStateFlow<List<JSONObject>>(emptyList())
-    val storesLoaded = MutableStateFlow(false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val plansFlow: Flow<PagingData<JSONObject>> = combine(
-        activeView, plansKeyword, plansStoreId
+        activeView, plansKeyword, StoreScope.selectedStoreId
     ) { v, k, s ->
         ProcessingPlanFilterParams(v, k, s)
     }.flatMapLatest { params ->
@@ -59,7 +55,7 @@ internal class ProcessingViewModel @Inject constructor(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val pickupFlow: Flow<PagingData<PackageItem>> = combine(
-        pickupStatus, pickupKeyword, pickupStoreId
+        pickupStatus, pickupKeyword, StoreScope.selectedStoreId
     ) { s, k, st ->
         ProcessingPickupFilterParams(s, k, st)
     }.flatMapLatest { params ->
@@ -78,16 +74,6 @@ internal class ProcessingViewModel @Inject constructor(
                 stats.value = summary
             }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         }
-    }
-
-    suspend fun loadStores() {
-        if (storesLoaded.value) return
-        runCatching {
-            withContext(Dispatchers.IO) { apiClient.availableStores() }
-        }.onSuccess { storeValues ->
-            stores.value = (0 until storeValues.length()).map { storeValues.getJSONObject(it) }
-            storesLoaded.value = true
-        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 }
 

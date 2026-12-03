@@ -85,11 +85,9 @@ public struct MainShellView: View {
                 }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    // 中间：标题 (强制居中)
+                    // 中间：标题 + 全局门店切换 (全局管理员可见)
                     ToolbarItem(placement: .principal) {
-                        Text(navTitle(for: selectedTab))
-                            .font(.headline)
-                            .foregroundStyle(Color.ink)
+                        StoreScopedNavTitle(title: navTitle(for: selectedTab))
                     }
                     
                     // 左侧：菜单按钮
@@ -116,6 +114,7 @@ public struct MainShellView: View {
                 }
                 // 抽屉打开时禁用底层手势
                 .disabled(isMenuShowing)
+                .background(SwipeBackEnabler())
                 
                 .navigationDestination(for: AppRoute.self) { route in
                     switch route {
@@ -181,9 +180,18 @@ public struct MainShellView: View {
             self.selectedTab = 0
             self.router.popToRoot()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("SwitchMainTab"))) { notif in
+            if let tab = notif.object as? Int {
+                self.selectedTab = tab
+                self.router.popToRoot()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             // 回到前台时清除桌面角标
             UNUserNotificationCenter.current().setBadgeCount(0) { _ in }
+        }
+        .task {
+            await SessionManager.shared.loadStoresIfNeeded()
         }
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -246,20 +254,53 @@ class TabBarDoubleTapHandler: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
-extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
-    override open func viewDidLoad() {
-        super.viewDidLoad()
-        // 恢复系统侧滑返回手势，并将 delegate 指向自身以精确控制何时允许
-        interactivePopGestureRecognizer?.delegate = self
+// MARK: - 安全的侧滑返回手势恢复器（仅作用于当前 NavigationStack，不全局覆盖 UINavigationController）
+private struct SwipeBackEnabler: UIViewControllerRepresentable {
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
     }
 
-    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        // 只有导航栈深度 > 1 时才允许侧滑手势触发，防止在根页面误触
-        guard gestureRecognizer === interactivePopGestureRecognizer else { return true }
-        return viewControllers.count > 1
+    func makeUIViewController(context: Context) -> HostViewController {
+        let vc = HostViewController()
+        vc.coordinator = context.coordinator
+        return vc
     }
 
-    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        false
+    func updateUIViewController(_ uiViewController: HostViewController, context: Context) {
+        uiViewController.attachIfNeeded()
+    }
+
+    final class HostViewController: UIViewController {
+        weak var coordinator: Coordinator?
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            attachIfNeeded()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            attachIfNeeded()
+        }
+
+        func attachIfNeeded() {
+            guard let nav = navigationController, let coordinator else { return }
+            coordinator.navigationController = nav
+            nav.interactivePopGestureRecognizer?.delegate = coordinator
+            nav.interactivePopGestureRecognizer?.isEnabled = true
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var navigationController: UINavigationController?
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let nav = navigationController else { return false }
+            return nav.viewControllers.count > 1
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            false
+        }
     }
 }

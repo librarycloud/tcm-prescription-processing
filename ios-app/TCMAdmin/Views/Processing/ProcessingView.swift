@@ -9,11 +9,9 @@ public struct ProcessingView: View {
     @State private var activeView = "today-all" // 计划视图切换
     @State private var pickupStatus: Int = 0 // 0: 等待药材, 1: 已领取药材
     @State private var searchText = ""
-    @State private var selectedStoreId: Int? = nil
     
     @State private var plans: [ProcessingPlanItem] = []
     @State private var pickupPackages: [PackageModel] = []
-    @State private var stores: [StoreItem] = []
     @State private var stats: ProcessingStatsModel? = nil
     
     @State private var isLoading = false
@@ -264,24 +262,6 @@ public struct ProcessingView: View {
                     },
                     onScan: { router.presentScanner() }
                 )
-                
-                // 超管门店筛选
-                if isSuperAdmin && !stores.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            SegmentedButton(label: "全部门店", isSelected: selectedStoreId == nil) {
-                                selectedStoreId = nil
-                                startLoadData()
-                            }
-                            ForEach(stores) { store in
-                                SegmentedButton(label: store.name, isSelected: selectedStoreId == store.id) {
-                                    selectedStoreId = store.id
-                                    startLoadData()
-                                }
-                            }
-                        }
-                    }
-                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -296,29 +276,23 @@ public struct ProcessingView: View {
         }
         }
         .refreshable {
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/processing-plans", "/admin/packages", "/admin/stats"])
             await loadData()
         }
         .onChange(of: activeView) { _, _ in NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil) }
         .onChange(of: mode) { _, _ in NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil) }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil)
+            startLoadData()
+        }
         .background(Color.pageBackground.ignoresSafeArea(.all))
         .scrollDismissesKeyboard(.interactively)
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ListNeedsRefresh_Processing"))) { _ in
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/processing-plans", "/admin/packages", "/admin/stats"])
             startLoadData()
         }
         .task {
-            if isSuperAdmin && stores.isEmpty {
-                async let storesTask: () = {
-                    if let sts = try? await ApiClient.shared.fetchStores() {
-                        await MainActor.run { self.stores = sts }
-                    }
-                }()
-                async let dataTask: () = loadData()
-                _ = await (storesTask, dataTask)
-            } else {
-                await loadData()
-            }
+            await loadData()
         }
         .onDisappear {
             loadTask?.cancel()
@@ -555,10 +529,10 @@ public struct ProcessingView: View {
         }
         
         do {
-            async let fetchedStats = ApiClient.shared.fetchProcessingStats(storeId: selectedStoreId)
+            async let fetchedStats = ApiClient.shared.fetchProcessingStats(storeId: session.selectedStoreId)
             
             if mode == "plans" {
-                async let fetchedPlans = ApiClient.shared.fetchProcessingPlans(view: activeView, keyword: searchText, storeId: selectedStoreId)
+                async let fetchedPlans = ApiClient.shared.fetchProcessingPlans(view: activeView, keyword: searchText, storeId: session.selectedStoreId)
                 let (plansRes, statsRes) = try await (fetchedPlans, fetchedStats)
                 guard !Task.isCancelled else { return }
                 self.plans = plansRes
@@ -567,7 +541,7 @@ public struct ProcessingView: View {
                 async let fetchedPkgs = ApiClient.shared.fetchPackages(
                     status: pickupStatus,
                     keyword: searchText,
-                    storeId: selectedStoreId,
+                    storeId: session.selectedStoreId,
                     sortBy: "createdAt"
                 )
                 let (pkgsRes, statsRes) = try await (fetchedPkgs, fetchedStats)

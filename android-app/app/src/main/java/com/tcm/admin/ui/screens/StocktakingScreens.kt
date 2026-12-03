@@ -22,6 +22,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,12 +97,15 @@ internal fun StocktakingScreen(
 ) {
     val isSuperAdmin = user?.optInt("role", -1) == 0
     val isManager = isSuperAdmin || user?.optInt("role", -1) == 2
-    val selectedStoreId by viewModel.selectedStoreId.collectAsStateWithLifecycle()
-    val stores by viewModel.stores.collectAsStateWithLifecycle()
+    val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
+    val stores by StoreScope.stores.collectAsStateWithLifecycle()
     val checks = viewModel.checksFlow.collectAsLazyPagingItems()
 
     var createVisible by remember { mutableStateOf(false) }
     var checkName by remember { mutableStateOf("") }
+    var createStoreId by remember(createVisible, selectedStoreId, stores) {
+        mutableStateOf(selectedStoreId ?: stores.firstOrNull()?.optInt("id"))
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -110,16 +114,6 @@ internal fun StocktakingScreen(
         if (reloadRevision > 0) {
             com.tcm.admin.ApiClient.clearResponseCache(context)
             checks.refresh()
-        }
-    }
-
-    LaunchedEffect(isSuperAdmin) {
-        if (isSuperAdmin) viewModel.loadStores()
-    }
-
-    LaunchedEffect(stores) {
-        if (isSuperAdmin && stores.size == 1 && selectedStoreId == null) {
-            viewModel.selectedStoreId.value = stores.first().optInt("id")
         }
     }
 
@@ -162,15 +156,6 @@ internal fun StocktakingScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-
-                if (isSuperAdmin && stores.size > 1) {
-                    StoreChipsRow(
-                        stores = stores,
-                        selectedStoreId = selectedStoreId?.toString().orEmpty(),
-                        onSelectStore = { viewModel.selectedStoreId.value = it.toIntOrNull() },
-                    )
-                    Spacer(Modifier.height(14.dp))
-                }
             }
 
             if (checks.loadState.refresh is LoadState.Error) {
@@ -273,18 +258,36 @@ internal fun StocktakingScreen(
                         singleLine = true,
                         shape = FieldShape,
                     )
+                    if (isSuperAdmin && stores.size > 1) {
+                        Spacer(Modifier.height(12.dp))
+                        Text("所属门店 *", color = Ink, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            stores.forEach { store ->
+                                val sid = store.optInt("id")
+                                SegmentedButton(
+                                    label = store.displayField("name", "门店"),
+                                    selected = createStoreId == sid,
+                                    onClick = { createStoreId = sid },
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = checkName.isNotBlank(),
+                    enabled = checkName.isNotBlank() && (!isSuperAdmin || createStoreId != null),
                     onClick = {
                         scope.launch {
                             runCatching {
                                 withContext(Dispatchers.IO) {
                                     ApiClient.createGoodsCheck(
                                         checkName.trim(),
-                                        storeId = selectedStoreId,
+                                        storeId = if (isSuperAdmin) createStoreId else selectedStoreId,
                                     )
                                 }
                             }.onSuccess {

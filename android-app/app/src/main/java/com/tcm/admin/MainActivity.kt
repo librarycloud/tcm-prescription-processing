@@ -71,7 +71,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AssignmentTurnedIn
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
@@ -84,6 +86,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -99,6 +102,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -149,6 +154,7 @@ import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -160,6 +166,7 @@ import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.json.JSONObject
 
 import dagger.hilt.android.AndroidEntryPoint
@@ -1077,7 +1084,7 @@ private fun TcmAdminApp() {
                     }
                 }
                 composable<Route.Stocktaking> {
-                    DetailShell("商品盘点", onBack = { navigateBack() }, lazyListState = stocktakingListState) {
+                    DetailShell("商品盘点", onBack = { navigateBack() }, lazyListState = stocktakingListState, showStoreSwitcher = true) {
                         StocktakingScreen(user = session?.user, onNavigate = ::navigateTo, listState = stocktakingListState)
                     }
                 }
@@ -1093,12 +1100,12 @@ private fun TcmAdminApp() {
                     }
                 }
                 composable<Route.Differences> {
-                    DetailShell("库存差异", onBack = { navigateBack() }, lazyListState = differencesListState) {
+                    DetailShell("库存差异", onBack = { navigateBack() }, lazyListState = differencesListState, showStoreSwitcher = true) {
                         DifferencesScreen(user = session?.user, listState = differencesListState)
                     }
                 }
                 composable<Route.Transfers> {
-                    DetailShell("门店调拨", onBack = { navigateBack() }, lazyListState = transfersListState) {
+                    DetailShell("门店调拨", onBack = { navigateBack() }, lazyListState = transfersListState, showStoreSwitcher = true) {
                         TransfersScreen(user = session?.user, onNavigate = ::navigateTo, listState = transfersListState)
                     }
                 }
@@ -1120,8 +1127,13 @@ private fun TcmAdminApp() {
     }
 
     LaunchedEffect(session) {
-        if (session != null) {
+        val currentSession = session
+        if (currentSession != null) {
             checkForAppUpdateIfDue()
+            val isSuperAdmin = currentSession.user.optInt("role", -1) == 0
+            StoreScope.loadStores(appContext, isSuperAdmin)
+        } else {
+            StoreScope.clear(appContext)
         }
     }
 }
@@ -1606,8 +1618,27 @@ private fun MainShell(
     ) {
         Scaffold(
             topBar = {
+                val topBarTitle = when {
+                    dest?.hasRoute<Route.Inventory>() == true -> "库存查询"
+                    dest?.hasRoute<Route.Herbs>() == true -> "斗谱管理"
+                    dest?.hasRoute<Route.Processing>() == true -> "加工管理"
+                    dest?.hasRoute<Route.Packages>() == true -> "包裹管理"
+                    dest?.hasRoute<Route.Profile>() == true -> "我的"
+                    dest?.hasRoute<Route.Prescriptions>() == true -> "处方管理"
+                    dest?.hasRoute<Route.E6Imports>() == true -> "E6诊所处方导入"
+                    else -> when (current) {
+                        is Route.Inventory -> "库存查询"
+                        is Route.Herbs -> "斗谱管理"
+                        is Route.Processing -> "加工管理"
+                        is Route.Packages -> "包裹管理"
+                        is Route.Profile -> "我的"
+                        is Route.Prescriptions -> "处方管理"
+                        is Route.E6Imports -> "E6诊所处方导入"
+                        else -> "药房助手"
+                    }
+                }
                 AppTopBar(
-                    title = "药房助手",
+                    title = topBarTitle,
                     onMenu = { scope.launch { drawerState.open() } },
                     onScan = {
                         scannerLauncher.launch(
@@ -1749,13 +1780,14 @@ private fun DetailShell(
     onBack: () -> Unit,
     scrollState: ScrollState? = null,
     lazyListState: LazyListState? = null,
+    showStoreSwitcher: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     Scaffold(
         topBar = {
             Column {
                 TopAppBar(
-                    title = { Text(title, fontWeight = FontWeight.SemiBold, fontSize = 17.sp) },
+                    title = { StoreScopedTopBarTitle(title = title, allowSwitch = showStoreSwitcher) },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -1791,7 +1823,7 @@ private fun DetailShell(
 private fun AppTopBar(title: String, onMenu: () -> Unit, onScan: () -> Unit) {
     Column {
         TopAppBar(
-            title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+            title = { StoreScopedTopBarTitle(title = title, allowSwitch = true) },
             navigationIcon = {
                 IconButton(onClick = onMenu) {
                     Icon(Icons.Default.Menu, contentDescription = "打开菜单")
@@ -1808,6 +1840,117 @@ private fun AppTopBar(title: String, onMenu: () -> Unit, onScan: () -> Unit) {
             ),
         )
         HorizontalDivider(color = CardBorderColor, thickness = 0.5.dp)
+    }
+}
+
+@Composable
+private fun StoreScopedTopBarTitle(
+    title: String,
+    allowSwitch: Boolean = true,
+) {
+    val context = LocalContext.current
+    val stores by StoreScope.stores.collectAsStateWithLifecycle()
+    val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val hasStores = allowSwitch && stores.isNotEmpty()
+    val canDropdown = hasStores && stores.size > 1
+    val activeStoreName = StoreScope.storeName(selectedStoreId, stores)
+
+    Box {
+        Column(
+            modifier = if (canDropdown) {
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { menuExpanded = true }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            } else {
+                Modifier
+            },
+        ) {
+            Text(
+                text = title,
+                fontWeight = FontWeight.Bold,
+                fontSize = if (hasStores) 17.sp else 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (hasStores) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 1.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Storefront,
+                        contentDescription = null,
+                        tint = Primary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = activeStoreName,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (canDropdown) {
+                        Icon(
+                            Icons.Default.ArrowDropDown,
+                            contentDescription = "切换门店",
+                            tint = Primary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (canDropdown) {
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "全部门店",
+                            fontWeight = if (selectedStoreId == null) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selectedStoreId == null) Primary else Ink,
+                        )
+                    },
+                    trailingIcon = if (selectedStoreId == null) {
+                        { Icon(Icons.Default.Check, contentDescription = null, tint = Primary, modifier = Modifier.size(18.dp)) }
+                    } else null,
+                    onClick = {
+                        menuExpanded = false
+                        StoreScope.selectStore(context, null)
+                    },
+                )
+                stores.forEach { store ->
+                    val sid = store.optInt("id")
+                    val name = store.displayField("name", "门店")
+                    val isSelected = selectedStoreId == sid
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = name,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) Primary else Ink,
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            { Icon(Icons.Default.Check, contentDescription = null, tint = Primary, modifier = Modifier.size(18.dp)) }
+                        } else null,
+                        onClick = {
+                            menuExpanded = false
+                            StoreScope.selectStore(context, sid)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

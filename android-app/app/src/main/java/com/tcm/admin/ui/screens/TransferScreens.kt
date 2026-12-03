@@ -88,11 +88,10 @@ internal fun TransfersScreen(
     listState: LazyListState = rememberLazyListState(),
     viewModel: TransferViewModel = hiltViewModel(),
 ) {
-    val showStore = user?.optInt("role", -1) == 0
     val keyword by viewModel.keyword.collectAsStateWithLifecycle()
     val statusFilter by viewModel.statusFilter.collectAsStateWithLifecycle()
     val overdueOnly by viewModel.overdueOnly.collectAsStateWithLifecycle()
-    val selectedStoreId by viewModel.selectedStoreId.collectAsStateWithLifecycle()
+    val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
     val stores by viewModel.stores.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
 
@@ -121,13 +120,6 @@ internal fun TransfersScreen(
         if (createVisible && !isSuperAdmin && userStoreId.isNotBlank()) {
             toStoreId = userStoreId
             if (fromStoreId == userStoreId) fromStoreId = ""
-        }
-    }
-
-    LaunchedEffect(stores) {
-        if (showStore && stores.size == 1 && selectedStoreId == null) {
-            val sid = stores.first().optInt("id")
-            viewModel.selectedStoreId.value = sid
         }
     }
 
@@ -267,17 +259,6 @@ internal fun TransfersScreen(
                         viewModel.statusFilter.value = null
                         viewModel.overdueOnly.value = true
                     })
-                }
-
-                if (showStore && stores.size > 1) {
-                    Spacer(Modifier.height(8.dp))
-                    StoreChipsRow(
-                        stores = stores,
-                        selectedStoreId = selectedStoreId?.toString().orEmpty(),
-                        onSelectStore = {
-                            viewModel.selectedStoreId.value = it.toIntOrNull()
-                        },
-                    )
                 }
 
                 Spacer(Modifier.height(14.dp))

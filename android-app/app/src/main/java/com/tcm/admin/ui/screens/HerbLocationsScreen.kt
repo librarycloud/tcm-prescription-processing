@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,14 +71,11 @@ internal class HerbsListState(
     val scrollState: ScrollState,
     val lazyListState: LazyListState = LazyListState(),
 ) {
-    var stores by mutableStateOf<List<JSONObject>>(emptyList())
-    var selectedStoreId by mutableStateOf<String?>(null)
     var data by mutableStateOf<JSONObject?>(null)
     var keyword by mutableStateOf("")
     var type by mutableStateOf("")
     var error by mutableStateOf<String?>(null)
     var reload by mutableStateOf(0)
-    var storesLoaded by mutableStateOf(false)
     var loadedQueryKey by mutableStateOf<String?>(null)
 
     fun invalidate() {
@@ -100,9 +98,7 @@ internal fun HerbsScreen(
     onNavigate: (Route) -> Unit,
     listState: HerbsListState,
 ) {
-    val showStore = user?.optInt("role", -1) == 0
-    var stores by listState::stores
-    var selectedStoreId by listState::selectedStoreId
+    val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
     var data by listState::data
     var keyword by listState::keyword
     var type by listState::type
@@ -112,24 +108,13 @@ internal fun HerbsScreen(
     var lastAutoKeyword by remember { mutableStateOf("") }
     val context = LocalContext.current
 
-    LaunchedEffect(showStore) {
-        if (listState.storesLoaded) return@LaunchedEffect
-        if (!showStore) return@LaunchedEffect
-        runCatching { withContext(Dispatchers.IO) { ApiClient.availableStores() } }
-            .onSuccess { values ->
-                stores = (0 until values.length()).map { values.getJSONObject(it) }
-                listState.storesLoaded = true
-                if (stores.size == 1) selectedStoreId = stores.first().displayField("id", "")
-            }
-    }
-
     LaunchedEffect(selectedStoreId, type, reload) {
-        val queryKey = listOf(reload, selectedStoreId.orEmpty(), keyword, type).joinToString("|")
+        val queryKey = listOf(reload, selectedStoreId?.toString().orEmpty(), keyword, type).joinToString("|")
         if (listState.loadedQueryKey == queryKey && data != null) return@LaunchedEffect
         error = null
         runCatching {
             withContext(Dispatchers.IO) {
-                ApiClient.herbLocationMatrix(selectedStoreId?.toIntOrNull(), keyword, type)
+                ApiClient.herbLocationMatrix(selectedStoreId, keyword, type)
             }
         }.onSuccess {
             error = null
@@ -184,7 +169,7 @@ internal fun HerbsScreen(
                 Spacer(Modifier.width(10.dp))
                 Button(
                     onClick = {
-                        onNavigate(Route.HerbLocationAssign(RouteParams.put(JSONObject()), selectedStoreId?.toIntOrNull()))
+                        onNavigate(Route.HerbLocationAssign(RouteParams.put(JSONObject()), selectedStoreId))
                     },
                     shape = FieldShape,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -195,16 +180,6 @@ internal fun HerbsScreen(
             }
 
             Spacer(Modifier.height(14.dp))
-
-            // Store Chips
-            if (showStore && stores.size > 1) {
-                StoreChipsRow(
-                    stores = stores,
-                    selectedStoreId = selectedStoreId.orEmpty(),
-                    onSelectStore = { selectedStoreId = it.ifBlank { null } },
-                )
-                Spacer(Modifier.height(10.dp))
-            }
 
             // Search bar
             SearchBarField(
@@ -305,7 +280,7 @@ internal fun HerbsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            onNavigate(Route.HerbLocationAssign(RouteParams.put(loc), selectedStoreId?.toIntOrNull()))
+                                            onNavigate(Route.HerbLocationAssign(RouteParams.put(loc), selectedStoreId))
                                         },
                                     shape = FieldShape,
                                     color = MaterialTheme.colorScheme.surfaceVariant,

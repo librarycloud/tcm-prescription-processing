@@ -83,8 +83,7 @@ internal fun ProcessingScreenV2(
     val activeView by viewModel.activeView.collectAsStateWithLifecycle()
     val pickupStatus by viewModel.pickupStatus.collectAsStateWithLifecycle()
     val keyword = if (mode == "plans") viewModel.plansKeyword.collectAsStateWithLifecycle().value else viewModel.pickupKeyword.collectAsStateWithLifecycle().value
-    val selectedStoreId = if (mode == "plans") viewModel.plansStoreId.collectAsStateWithLifecycle().value else viewModel.pickupStoreId.collectAsStateWithLifecycle().value
-    val stores by viewModel.stores.collectAsStateWithLifecycle()
+    val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
 
     val plansItems = viewModel.plansFlow.collectAsLazyPagingItems()
@@ -123,18 +122,6 @@ internal fun ProcessingScreenV2(
         val value = result.data?.getStringExtra(ScannerActivity.SCAN_RESULT)?.trim().orEmpty()
         if (result.resultCode == Activity.RESULT_OK && value.isNotBlank()) {
             if (mode == "plans") viewModel.plansKeyword.value = value else viewModel.pickupKeyword.value = value
-        }
-    }
-
-    LaunchedEffect(showStore) {
-        if (showStore) viewModel.loadStores()
-    }
-
-    LaunchedEffect(stores) {
-        if (showStore && stores.size == 1 && selectedStoreId == null) {
-            val sid = stores.first().optInt("id")
-            viewModel.plansStoreId.value = sid
-            viewModel.pickupStoreId.value = sid
         }
     }
 
@@ -395,32 +382,6 @@ internal fun ProcessingScreenV2(
                             if (mode == "plans") plansItems.refresh() else pickupItems.refresh()
                         },
                     )
-
-                    // Store selection chips
-                    if (showStore && stores.size > 1) {
-                        Spacer(Modifier.height(8.dp))
-                        val storeOptions = listOf(JSONObject().put("id", null).put("name", "全部")) + stores
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            storeOptions.chunked(3).forEach { row ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    val chipWeight = Modifier.weight(1f)
-                                    row.forEach { store ->
-                                        val sid = if (store.isNull("id")) null else store.optInt("id")
-                                        val isSelected = selectedStoreId == sid
-                                        SegmentedButton(
-                                            store.displayField("name", "门店"),
-                                            isSelected,
-                                            {
-                                                if (mode == "plans") viewModel.plansStoreId.value = sid else viewModel.pickupStoreId.value = sid
-                                            },
-                                            chipWeight
-                                        )
-                                    }
-                                    repeat(3 - row.size) { Spacer(chipWeight) }
-                                }
-                            }
-                        }
-                    }
 
                     Spacer(Modifier.height(14.dp))
                 }

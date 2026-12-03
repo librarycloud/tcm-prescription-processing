@@ -35,8 +35,9 @@ public class ThemeManager {
     
     public var primaryColor: Color { Color(hex: themeColorHex) }
     public var primaryColorSoft: Color {
+        let hex = self.themeColorHex
         return Color(UIColor { traitCollection in
-            let uiColor = UIColor(Color(hex: self.themeColorHex))
+            let uiColor = UIColor(Color(hex: hex))
             var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             if uiColor.getHue(&h, saturation: &s, brightness: &b, alpha: &a) {
                 if traitCollection.userInterfaceStyle == .dark {
@@ -50,8 +51,9 @@ public class ThemeManager {
         })
     }
     public var primaryColorDark: Color {
+        let hex = self.themeColorHex
         return Color(UIColor { traitCollection in
-            let uiColor = UIColor(Color(hex: self.themeColorHex))
+            let uiColor = UIColor(Color(hex: hex))
             var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             if uiColor.getHue(&h, saturation: &s, brightness: &b, alpha: &a) {
                 if traitCollection.userInterfaceStyle == .dark {

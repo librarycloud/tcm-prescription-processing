@@ -184,7 +184,6 @@ struct TCMAdminApp: App {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.pageBackground.ignoresSafeArea(.all))
-            .id(theme.themeId)
             .preferredColorScheme(theme.currentColorScheme)
             .environment(\.sizeCategory, theme.currentSizeCategory)
             .environment(session)
@@ -293,7 +292,6 @@ struct TCMAdminApp: App {
     }
 
     private func preloadLocalEngines() {
-        SharedCameraManager.shared.preload()
         Task { @MainActor in
             SharedOCRManager.shared.preload()
         }

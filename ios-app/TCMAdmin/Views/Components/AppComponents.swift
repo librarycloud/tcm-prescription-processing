@@ -810,25 +810,53 @@ struct KeyboardDismissalView: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            // 键盘收起点击不与导航侧滑、滚动和系统手势并行识别。
-            return false
+            // 键盘收起点击允许与非拖拽类手势并行，避免拦截 SwiftUI 按钮点击
+            return !(otherGestureRecognizer is UIPanGestureRecognizer)
         }
         
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            // 仅当存在激活的输入框时才参与判定，避免常态下遍历视图树
+            guard isAnyTextInputFirstResponder(in: touch.window) else {
+                return false
+            }
             let view = touch.view
             if view is UIControl {
                 return false
             }
-            
-            // Check if tap is physically near any text input on screen
+            if let v = view, hasTextInputAncestor(v) {
+                return false
+            }
             if let window = touch.window {
                 let point = touch.location(in: window)
                 if isPointNearTextInput(window, point: point, window: window) {
                     return false
                 }
             }
-            
             return true
+        }
+
+        private func hasTextInputAncestor(_ view: UIView) -> Bool {
+            var current: UIView? = view
+            while let v = current {
+                if v is UITextField || v is UITextView {
+                    return true
+                }
+                current = v.superview
+            }
+            return false
+        }
+
+        private func isAnyTextInputFirstResponder(in view: UIView?) -> Bool {
+            guard let view, !view.isHidden, view.alpha > 0.01 else { return false }
+            if (view is UITextField || view is UITextView) && view.isFirstResponder {
+                return true
+            }
+            for subview in view.subviews {
+                if isAnyTextInputFirstResponder(in: subview) {
+                    return true
+                }
+            }
+            return false
         }
         
         private func isPointNearTextInput(_ view: UIView, point: CGPoint, window: UIWindow) -> Bool {
@@ -853,176 +881,6 @@ struct KeyboardDismissalView: UIViewRepresentable {
             otherGestureRecognizer is UIPanGestureRecognizer
         }
     }
-}
-
-import WebKit
-
-struct InlineWebView: UIViewRepresentable {
-    let type: String
-
-    func makeUIView(context: Context) -> WKWebView {
-        return WKWebView()
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        let baseUrl = ApiClient.shared.baseURL
-        let htmlData = """
-        <!DOCTYPE html>
-        <html lang="zh-CN">
-        <head>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-            <style>
-                body { font-family: -apple-system, sans-serif; line-height: 1.6; padding: 16px; color: #333; }
-                .loading { text-align: center; color: #666; margin-top: 50px; }
-                img { max-width: 100%; height: auto; }
-                pre { background: #f6f8fa; padding: 16px; overflow: auto; border-radius: 6px; }
-                blockquote { border-left: 4px solid #dfe2e5; padding: 0 15px; color: #6a737d; margin: 0 0 16px 0; }
-            </style>
-        </head>
-        <body>
-            <div id="content"><div class="loading">加载中...</div></div>
-            <script>
-                fetch('\(baseUrl)/app/legal-docs')
-                    .then(res => res.json())
-                    .then(json => {
-                        const data = json.code === 0 ? json.data : (json || {});
-                        const md = data.\(type) || '暂无内容';
-                        document.getElementById('content').innerHTML = marked.parse(md);
-                    })
-                    .catch(e => {
-                        document.getElementById('content').innerHTML = '<div class="loading">加载失败，请检查网络并重试</div>';
-                    });
-            </script>
-        </body>
-        </html>
-        """
-        uiView.loadHTMLString(htmlData, baseURL: nil)
-    }
-}
-
-// MARK: - 隐私政策提示弹窗
-public struct PrivacyPolicyView: View {
-    public var onAgree: () -> Void
-    public var onDisagree: (() -> Void)? = nil
-    @State private var webUrlToShow: String?
-    @State private var showDisagreeAlert = false
-    @State private var isRejected = false
-
-    public init(onAgree: @escaping () -> Void, onDisagree: (() -> Void)? = nil) {
-        self.onAgree = onAgree
-        self.onDisagree = onDisagree
-    }
-
-    public var body: some View {
-        ZStack {
-            Color.black.opacity(0.4).ignoresSafeArea()
-
-            if isRejected {
-                // 拒绝后友好禁用态，杜绝 exit(0) 导致苹果拒审
-                VStack(spacing: 20) {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 48))
-                        .foregroundStyle(Color.appPrimary)
-
-                    Text("服务暂未开启")
-                        .font(.title3)
-                        .fontWeight(.bold)
-                        .foregroundStyle(Color.ink)
-
-                    Text("由于您暂未同意《隐私政策》与《用户协议》，药房助手暂无法向您提供处方管理及加工流转服务。\n\n如需继续使用，请点击下方按钮重新阅读并同意协议。若暂不使用，可直接上滑或按 Home 键退出。")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.muted)
-                        .multilineTextAlignment(.center)
-                        .lineSpacing(4)
-
-                    Button(action: {
-                        isRejected = false
-                    }) {
-                        Text("重新阅读协议并同意")
-                            .bold()
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 12)
-                            .background(Color.appPrimary)
-                            .foregroundStyle(Color.white)
-                            .clipShape(.rect(cornerRadius: 10))
-                    }
-                    .padding(.top, 8)
-                }
-                .padding(28)
-                .background(Color(UIColor.systemBackground))
-                .clipShape(.rect(cornerRadius: 16))
-                .padding(32)
-                .shadow(radius: 12)
-            } else {
-                VStack(spacing: 20) {
-                    Text("隐私政策与用户协议")
-                        .font(.headline)
-                        .fontWeight(.bold)
-
-                    Text("感谢您使用本应用！我们非常重视您的个人信息和隐私保护。在您使用本应用前，请仔细阅读[《隐私政策》](privacy_policy)和[《用户协议》](user_agreement)。\n\n我们将在获得您的明确同意后，收集必要的设备信息、网络信息等，并初始化相关第三方 SDK 以提供服务。")
-                        .font(.body)
-                        .tint(.blue)
-                        .environment(\.openURL, OpenURLAction { url in
-                            self.webUrlToShow = url.absoluteString
-                            return .handled
-                        })
-
-                    HStack(spacing: 40) {
-                        Button(action: {
-                            showDisagreeAlert = true
-                        }) {
-                            Text("暂不同意")
-                                .foregroundStyle(Color.gray)
-                        }
-
-                        Button(action: onAgree) {
-                            Text("同 意")
-                                .bold()
-                                .padding(.horizontal, 20)
-                                .padding(.vertical, 8)
-                                .background(Color.blue)
-                                .foregroundStyle(Color.white)
-                                .clipShape(.rect(cornerRadius: 8))
-                        }
-                    }
-                }
-                .padding(24)
-                .background(Color(UIColor.systemBackground))
-                .clipShape(.rect(cornerRadius: 16))
-                .padding(32)
-            }
-        }
-        .alert("温馨提示", isPresented: $showDisagreeAlert) {
-            Button("重新阅读", role: .cancel) {}
-            Button("暂不使用", role: .destructive) {
-                isRejected = true
-                onDisagree?()
-            }
-        } message: {
-            Text("若不同意《隐私政策》和《用户协议》，应用将无法提供相关核心服务。您可以按手机 Home 键退出应用或重新阅读协议。")
-        }
-        .sheet(item: Binding<String?>(
-            get: { webUrlToShow },
-            set: { webUrlToShow = $0 }
-        )) { type in
-            NavigationStack {
-                InlineWebView(type: type)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("关闭") {
-                                webUrlToShow = nil
-                            }
-                        }
-                    }
-            }
-        }
-    }
-}
-
-extension String: @retroactive Identifiable {
-    public var id: String { self }
 }
 
 // MARK: - AppScrollView (带双击 Tab 栏及悬浮按钮回到顶部)
@@ -1132,195 +990,6 @@ public func processingDuration(start: String?, end: String?) -> String {
         return "\(hours)小时\(mins)分钟"
     }
 }
-import SwiftUI
-
-struct FlowLayout: Layout {
-    var spacing: CGFloat
-    var lineSpacing: CGFloat
-    var alignment: HorizontalAlignment
-
-    init(spacing: CGFloat = 8, lineSpacing: CGFloat = 8, alignment: HorizontalAlignment = .leading) {
-        self.spacing = spacing
-        self.lineSpacing = lineSpacing
-        self.alignment = alignment
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let result = FlowResult(in: proposal.width ?? 0, subviews: subviews, spacing: spacing, lineSpacing: lineSpacing, alignment: alignment)
-        return result.size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let result = FlowResult(in: bounds.width, subviews: subviews, spacing: spacing, lineSpacing: lineSpacing, alignment: alignment)
-        for (index, subview) in subviews.enumerated() {
-            let point = result.positions[index]
-            subview.place(at: CGPoint(x: point.x + bounds.minX, y: point.y + bounds.minY), proposal: .unspecified)
-        }
-    }
-
-    struct FlowResult {
-        var size: CGSize = .zero
-        var positions: [CGPoint] = []
-
-        init(in maxWidth: CGFloat, subviews: Subviews, spacing: CGFloat, lineSpacing: CGFloat, alignment: HorizontalAlignment) {
-            var currentX: CGFloat = 0
-            var currentY: CGFloat = 0
-            var lineHeight: CGFloat = 0
-            
-            var lineItemIndices: [Int] = []
-            
-            func flushLine() {
-                if lineItemIndices.isEmpty { return }
-                let lineTotalWidth = currentX - spacing
-                let offsetX: CGFloat
-                switch alignment {
-                case .trailing: offsetX = max(0, maxWidth - lineTotalWidth)
-                case .center: offsetX = max(0, (maxWidth - lineTotalWidth) / 2)
-                default: offsetX = 0
-                }
-                for i in lineItemIndices {
-                    positions[i].x += offsetX
-                }
-                lineItemIndices.removeAll()
-            }
-
-            for (index, subview) in subviews.enumerated() {
-                let size = subview.sizeThatFits(.unspecified)
-                if currentX + size.width > maxWidth && currentX > 0 {
-                    flushLine()
-                    currentX = 0
-                    currentY += lineHeight + lineSpacing
-                    lineHeight = 0
-                }
-
-                positions.append(CGPoint(x: currentX, y: currentY))
-                lineItemIndices.append(index)
-                lineHeight = max(lineHeight, size.height)
-                currentX += size.width + spacing
-            }
-            flushLine()
-
-            size = CGSize(width: maxWidth, height: currentY + lineHeight)
-        }
-    }
-}
-
-public class HapticManager {
-    public static let shared = HapticManager()
-    
-    private init() {}
-
-    private var isEnabled: Bool {
-        UserDefaults.standard.object(forKey: "action_haptic_enabled") as? Bool ?? true
-    }
-    
-    public func impact(style: UIImpactFeedbackGenerator.FeedbackStyle = .medium) {
-        guard isEnabled else { return }
-        let generator = UIImpactFeedbackGenerator(style: style)
-        generator.prepare()
-        generator.impactOccurred()
-    }
-    
-    public func notify(type: UINotificationFeedbackGenerator.FeedbackType) {
-        guard isEnabled else { return }
-        let generator = UINotificationFeedbackGenerator()
-        generator.prepare()
-        generator.notificationOccurred(type)
-    }
-}
-import SwiftUI
-import SwiftUI
-import UIKit
-
-public struct ZoomableImageView: UIViewRepresentable {
-    public let image: UIImage
-    
-    public init(image: UIImage) {
-        self.image = image
-    }
-    
-    public func makeUIView(context: Context) -> ZoomingScrollView {
-        let scrollView = ZoomingScrollView()
-        scrollView.maximumZoomScale = 5.0
-        scrollView.minimumZoomScale = 1.0
-        scrollView.bouncesZoom = true
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.backgroundColor = .clear
-        
-        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        scrollView.addGestureRecognizer(doubleTap)
-        
-        scrollView.imageView.image = image
-        context.coordinator.scrollView = scrollView
-        
-        return scrollView
-    }
-    
-    public func updateUIView(_ uiView: ZoomingScrollView, context: Context) {
-        uiView.imageView.image = image
-    }
-    
-    public func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-    
-    public class Coordinator: NSObject {
-        weak var scrollView: ZoomingScrollView?
-        
-        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-            guard let scrollView = scrollView else { return }
-            if scrollView.zoomScale > scrollView.minimumZoomScale {
-                scrollView.setZoomScale(scrollView.minimumZoomScale, animated: true)
-            } else {
-                let pointInView = recognizer.location(in: scrollView.imageView)
-                let zoomScale = min(scrollView.maximumZoomScale, 3.0)
-                let scrollViewSize = scrollView.bounds.size
-                let w = scrollViewSize.width / zoomScale
-                let h = scrollViewSize.height / zoomScale
-                let x = pointInView.x - (w / 2.0)
-                let y = pointInView.y - (h / 2.0)
-                scrollView.zoom(to: CGRect(x: x, y: y, width: w, height: h), animated: true)
-            }
-        }
-    }
-}
-
-public class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
-    let imageView = UIImageView()
-    
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        self.delegate = self
-        imageView.contentMode = .scaleAspectFit
-        imageView.clipsToBounds = true
-        addSubview(imageView)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        // If zoom scale is 1, keep frame matching bounds to allow aspect fit to work
-        if zoomScale == minimumZoomScale {
-            imageView.frame = bounds
-        }
-    }
-    
-    public func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-        return imageView
-    }
-    
-    public func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        let offsetX = max((bounds.width - contentSize.width) * 0.5, 0)
-        let offsetY = max((bounds.height - contentSize.height) * 0.5, 0)
-        imageView.center = CGPoint(x: contentSize.width * 0.5 + offsetX,
-                                 y: contentSize.height * 0.5 + offsetY)
-    }
-}
 
 // MARK: - String Extension for Search
 public extension String {
@@ -1354,5 +1023,90 @@ public extension View {
     /// 让带有 padding 和 background 的 TextField 的整个区域都可以点击聚焦
     func expandTapTarget() -> some View {
         self.modifier(TextFieldTapTargetModifier())
+    }
+    
+    func storeScopedToolbar(title: String) -> some View {
+        self
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    StoreScopedNavTitle(title: title)
+                }
+            }
+    }
+}
+
+// MARK: - 顶栏全局门店切换器 (全局管理员)
+@MainActor
+public struct StoreScopedNavTitle: View {
+    public let title: String
+    private var session = SessionManager.shared
+    
+    public init(title: String) {
+        self.title = title
+    }
+    
+    public var body: some View {
+        let hasStores = session.isSuperAdmin && !session.stores.isEmpty
+        let canDropdown = hasStores && session.stores.count > 1
+        
+        if canDropdown {
+            Menu {
+                Button {
+                    session.selectStore(nil)
+                } label: {
+                    if session.selectedStoreId == nil {
+                        Label("全部门店", systemImage: "checkmark")
+                    } else {
+                        Text("全部门店")
+                    }
+                }
+                ForEach(session.stores) { store in
+                    Button {
+                        session.selectStore(store.id)
+                    } label: {
+                        if session.selectedStoreId == store.id {
+                            Label(store.name, systemImage: "checkmark")
+                        } else {
+                            Text(store.name)
+                        }
+                    }
+                }
+            } label: {
+                titleContent(showStore: true, showChevron: true)
+            }
+        } else {
+            titleContent(showStore: hasStores, showChevron: false)
+        }
+    }
+    
+    @ViewBuilder
+    private func titleContent(showStore: Bool, showChevron: Bool) -> some View {
+        if showStore {
+            VStack(spacing: 1) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.ink)
+                    .lineLimit(1)
+                HStack(spacing: 3) {
+                    Image(systemName: "storefront")
+                        .font(.system(size: 10, weight: .medium))
+                    Text(session.activeStoreName)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                    if showChevron {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(Color.appPrimary)
+            }
+        } else {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Color.ink)
+                .lineLimit(1)
+        }
     }
 }

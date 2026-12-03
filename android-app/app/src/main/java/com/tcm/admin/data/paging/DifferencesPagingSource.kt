@@ -8,15 +8,16 @@ import org.json.JSONObject
 internal class DifferencesPagingSource(
     private val apiClient: ApiClient,
     private val tab: String,
+    private val storeId: Int?,
 ) : PagingSource<Int, JSONObject>() {
 
     override suspend fun load(params: LoadParams<Int>): LoadResult<Int, JSONObject> {
         val page = params.key ?: 1
         return try {
             val response = if (tab == "current") {
-                apiClient.differenceProductsPaged(page = page, pageSize = 20)
+                apiClient.differenceProductsPaged(storeId = storeId, page = page, pageSize = 20)
             } else {
-                apiClient.differenceLogsPaged(page = page, pageSize = 20)
+                apiClient.differenceLogsPaged(storeId = storeId, page = page, pageSize = 20)
             }
             val list = response.optJSONArray("list")
             val items = buildList {

@@ -10,10 +10,9 @@ struct HerbUnit: Identifiable {
 
 @MainActor
 struct HerbsView: View {
+    var session = SessionManager.shared
     @State private var searchText = ""
     @State private var type: String = ""
-    @State private var selectedStoreId: Int? = nil
-    @State private var stores: [StoreItem] = []
     @State private var data: HerbLocationData? = nil
     @State private var isLoading = false
     @State private var splitSelectedLocation: HerbLocationItem? = nil
@@ -28,10 +27,6 @@ struct HerbsView: View {
         } else {
             return [GridItem(.flexible())]
         }
-    }
-    
-    private var isSuperAdmin: Bool {
-        SessionManager.shared.currentUser?.role == 0
     }
     
     @State private var groupedUnits: [HerbUnit] = []
@@ -145,35 +140,13 @@ struct HerbsView: View {
                     placeholder: "搜索药材名称、拼音或位置编码",
                     onSearch: nil
                 )
-                
-                if isSuperAdmin && !stores.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            SegmentedButton(
-                                label: "全部门店",
-                                isSelected: selectedStoreId == nil,
-                                action: {
-                                    selectedStoreId = nil
-                                    startLoadData()
-                                }
-                            )
-                            ForEach(stores) { store in
-                                SegmentedButton(
-                                    label: store.name,
-                                    isSelected: selectedStoreId == store.id,
-                                    action: {
-                                        selectedStoreId = store.id
-                                        startLoadData()
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .onChange(of: selectedStoreId) { _, _ in NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil) }
+            .onChange(of: session.selectedStoreId) { _, _ in
+                NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil)
+                startLoadData()
+            }
         .background(Color.pageBackground.ignoresSafeArea(.all))
             
             if isLoading && data == nil {
@@ -249,7 +222,7 @@ struct HerbsView: View {
                     } // End VStack
                 }
                 .refreshable {
-                    ApiClient.shared.clearResponseCache()
+                    ApiClient.shared.invalidateCache(prefixes: ["/admin/herb-locations"])
                     await loadData()
                 }
                 
@@ -259,23 +232,12 @@ struct HerbsView: View {
         .onChange(of: searchText) { _, _ in updateGroupedUnits() }
         .onChange(of: type) { _, _ in updateGroupedUnits() }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ListNeedsRefresh_Herbs"))) { _ in
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/herb-locations"])
             startLoadData()
         }
         .scrollDismissesKeyboard(.interactively)
         .task {
-            if isSuperAdmin {
-                async let storesTask: () = {
-                    if let sts = try? await ApiClient.shared.fetchStores() {
-                        if Task.isCancelled { return }
-            await MainActor.run { self.stores = sts }
-                    }
-                }()
-                async let dataTask: () = loadData()
-                _ = await (storesTask, dataTask)
-            } else {
-                await loadData()
-            }
+            await loadData()
         }
         .onDisappear {
             loadTask?.cancel()
@@ -293,7 +255,7 @@ struct HerbsView: View {
         isLoading = true
         errorMessage = nil
         do {
-            let result = try await ApiClient.shared.fetchHerbLocations(storeId: selectedStoreId)
+            let result = try await ApiClient.shared.fetchHerbLocations(storeId: session.selectedStoreId)
             guard !Task.isCancelled else { return }
             self.data = result
             

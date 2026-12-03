@@ -272,7 +272,7 @@ public struct HerbLocationAssignView: View {
             Text("货位药材配置已成功更新")
         }
         .task {
-            if let matrix = try? await ApiClient.shared.fetchHerbLocationMatrix() {
+            if let matrix = try? await ApiClient.shared.fetchHerbLocationMatrix(storeId: SessionManager.shared.selectedStoreId) {
                 self.allHerbs = matrix.herbs ?? []
             }
         }
@@ -312,6 +312,9 @@ public struct HerbLocationAssignView: View {
                     var payload: [String: Any] = [
                         "locationCode": targetCode
                     ]
+                    if let storeId = SessionManager.shared.selectedStoreId {
+                        payload["storeId"] = storeId
+                    }
                     if selectedHerbId > 0 {
                         payload["herbId"] = selectedHerbId
                     } else {

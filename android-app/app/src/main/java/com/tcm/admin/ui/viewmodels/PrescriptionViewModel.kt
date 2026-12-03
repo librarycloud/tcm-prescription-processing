@@ -7,6 +7,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.tcm.admin.ApiClient
+import com.tcm.admin.StoreScope
 import com.tcm.admin.data.paging.PrescriptionsPagingSource
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
@@ -17,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import org.json.JSONArray
 import javax.inject.Inject
 
 @HiltViewModel
@@ -28,15 +28,13 @@ class PrescriptionViewModel @Inject constructor(
     val keyword = MutableStateFlow("")
     val status = MutableStateFlow<Int?>(null)
     val doctorId = MutableStateFlow<Int?>(null)
-    val storeId = MutableStateFlow<Int?>(null)
 
     val doctors = MutableStateFlow<List<JSONObject>>(emptyList())
-    val stores = MutableStateFlow<List<JSONObject>>(emptyList())
     val filtersLoaded = MutableStateFlow(false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val prescriptionsFlow: Flow<PagingData<JSONObject>> = combine(
-        keyword, status, doctorId, storeId
+        keyword, status, doctorId, StoreScope.selectedStoreId
     ) { k, s, d, st ->
         FilterParams(k, s, d, st)
     }.flatMapLatest { params ->
@@ -47,20 +45,18 @@ class PrescriptionViewModel @Inject constructor(
         }.flow
     }.cachedIn(viewModelScope)
 
-    fun updateFilters(newKeyword: String? = null, newStatus: Int? = -2, newDoctorId: Int? = -2, newStoreId: Int? = -2) {
+    fun updateFilters(newKeyword: String? = null, newStatus: Int? = -2, newDoctorId: Int? = -2) {
         if (newKeyword != null) keyword.value = newKeyword
         if (newStatus != -2) status.value = newStatus
         if (newDoctorId != -2) doctorId.value = newDoctorId
-        if (newStoreId != -2) storeId.value = newStoreId
     }
 
     suspend fun loadFilters() {
         if (filtersLoaded.value) return
         runCatching {
-            withContext(Dispatchers.IO) { Pair(apiClient.doctors(), apiClient.availableStores()) }
-        }.onSuccess { (doctorValues, storeValues) ->
+            withContext(Dispatchers.IO) { apiClient.doctors() }
+        }.onSuccess { doctorValues ->
             doctors.value = (0 until doctorValues.length()).map { doctorValues.getJSONObject(it) }
-            stores.value = (0 until storeValues.length()).map { storeValues.getJSONObject(it) }
             filtersLoaded.value = true
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }

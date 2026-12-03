@@ -182,7 +182,6 @@ public struct InventoryDetailView: View {
             .padding(16)
         }
         .refreshable {
-            ApiClient.shared.clearResponseCache()
             if let keyword = item.productCode ?? item.barcode {
                 if let res = try? await ApiClient.shared.fetchInventory(
                     keyword: keyword

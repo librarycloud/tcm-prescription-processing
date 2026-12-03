@@ -140,8 +140,6 @@ internal fun PackagesScreen(
     val keyword by viewModel.keyword.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsStateWithLifecycle()
     val sortBy by viewModel.sortBy.collectAsStateWithLifecycle()
-    val selectedStoreId by viewModel.storeId.collectAsStateWithLifecycle()
-    val stores by viewModel.stores.collectAsStateWithLifecycle()
     
     val items = viewModel.packagesFlow.collectAsLazyPagingItems()
     
@@ -164,16 +162,6 @@ internal fun PackagesScreen(
         }
     }
 
-    LaunchedEffect(showStore) {
-        if (showStore) viewModel.loadStores()
-    }
-    
-    LaunchedEffect(stores) {
-        if (showStore && stores.size == 1 && selectedStoreId == null) {
-            viewModel.updateFilters(newStoreId = stores.first().optInt("id"))
-        }
-    }
-    
     LaunchedEffect(keyword) {
         val term = keyword.trim()
         if (!shouldAutoSearchQuery(term)) {
@@ -232,10 +220,6 @@ internal fun PackagesScreen(
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SegmentedButton("按入库时间排序", sortBy == "createdAt", onClick = { viewModel.updateFilters(newSortBy = "createdAt") })
                     SegmentedButton("按取件时间排序", sortBy == "pickedAt", onClick = { viewModel.updateFilters(newSortBy = "pickedAt") })
-                }
-                if (showStore && stores.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    StoreChipsRow(stores, selectedStoreId?.toString() ?: "", onSelectStore = { viewModel.updateFilters(newStoreId = it.toIntOrNull()) })
                 }
                 Spacer(Modifier.height(14.dp))
             }
@@ -664,6 +648,9 @@ internal fun PackageFormScreen(
                     .put("expressTrackingNo", tracking.trim())
                     .put("pickupProxyName", pickupProxyName.trim())
                     .put("pickupProxyPhone", pickupProxyPhone.trim())
+                if (!isEdit) {
+                    StoreScope.selectedStoreId.value?.let { payload.put("storeId", it) }
+                }
 
                 scope.launch {
                     runCatching {

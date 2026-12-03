@@ -67,6 +67,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -90,6 +91,7 @@ internal class E6ImportsListState internal constructor(
     var total by mutableStateOf(0)
     var items by mutableStateOf<List<JSONObject>?>(null)
     var loaded by mutableStateOf(false)
+    var loadedStoreId by mutableStateOf<Int?>(null)
 }
 
 @Composable
@@ -164,6 +166,7 @@ internal fun E6ImportsScreen(
     listState: E6ImportsListState,
 ) {
     val context = LocalContext.current.applicationContext
+    val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
     var keyword by listState.keyword
     var orderDate by listState.orderDate
     var datePickerOpen by remember { mutableStateOf(false) }
@@ -189,11 +192,13 @@ internal fun E6ImportsScreen(
             refreshing = true
         }
         error = null
+        val targetStoreId = selectedStoreId
         try {
             val data = withContext(Dispatchers.IO) {
                 ApiClient.e6Imports(
                     keyword = keyword.trim(),
                     orderDate = orderDate,
+                    storeId = targetStoreId,
                     page = page,
                     pageSize = 20,
                 )
@@ -215,7 +220,10 @@ internal fun E6ImportsScreen(
                 page = listState.pages
                 lastLoadedPage = listState.pages
             }
-            ApiClient.saveE6ImportCache(context, data)
+            if (targetStoreId == null) {
+                ApiClient.saveE6ImportCache(context, data)
+            }
+            listState.loadedStoreId = targetStoreId
             listState.loaded = true
             if (!isLoadMore) {
                 selectedIds = emptySet()
@@ -253,21 +261,33 @@ internal fun E6ImportsScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (listState.loaded) return@LaunchedEffect
-        val cached = withContext(Dispatchers.IO) { ApiClient.loadE6ImportCache(context) }
-        cached?.optJSONArray("list")?.let { list ->
-            items = (0 until list.length()).map { list.getJSONObject(it) }
-            cached.optJSONObject("pagination")?.let { pagination ->
-                listState.pages = pagination.optInt("pages", 1).coerceAtLeast(1)
-                listState.total = pagination.optInt("total", list.length())
+        if (listState.loaded && listState.loadedStoreId == selectedStoreId) return@LaunchedEffect
+        if (!listState.loaded && selectedStoreId == null) {
+            val cached = withContext(Dispatchers.IO) { ApiClient.loadE6ImportCache(context) }
+            cached?.optJSONArray("list")?.let { list ->
+                items = (0 until list.length()).map { list.getJSONObject(it) }
+                cached.optJSONObject("pagination")?.let { pagination ->
+                    listState.pages = pagination.optInt("pages", 1).coerceAtLeast(1)
+                    listState.total = pagination.optInt("total", list.length())
+                }
+                listState.loadedStoreId = null
+                listState.loaded = true
             }
-            listState.loaded = true
         }
-        if (items == null) {
+        if (items == null || listState.loadedStoreId != selectedStoreId) {
             loading = true
             ApiClient.clearResponseCache(context)
             refreshFromServer()
             loading = false
+        }
+    }
+
+    LaunchedEffect(selectedStoreId) {
+        if (!listState.loaded) return@LaunchedEffect
+        if (selectedStoreId != listState.loadedStoreId) {
+            page = 1
+            lastLoadedPage = 1
+            refreshFromServer()
         }
     }
 

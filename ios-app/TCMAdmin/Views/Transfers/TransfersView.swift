@@ -13,7 +13,6 @@ public struct TransfersView: View {
     @State private var transfers: [TransferModel] = []
     @State private var stats: [String: Int] = [:]
     @State private var stores: [StoreItem] = []
-    @State private var selectedStoreId: Int? = nil
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
     @State private var isCreateSheetShowing = false
@@ -179,23 +178,6 @@ public struct TransfersView: View {
                         }
                     }
                 }
-                
-                if showStore && stores.count > 1 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            SegmentedButton(label: "全部门店", isSelected: selectedStoreId == nil) {
-                                selectedStoreId = nil
-                                startReloadTransfers()
-                            }
-                            ForEach(stores) { store in
-                                SegmentedButton(label: store.name, isSelected: selectedStoreId == store.id) {
-                                    selectedStoreId = store.id
-                                    startReloadTransfers()
-                                }
-                            }
-                        }
-                    }
-                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -318,16 +300,18 @@ public struct TransfersView: View {
             }
             .background(Color.pageBackground.ignoresSafeArea(.all))
             .refreshable {
-                ApiClient.shared.clearResponseCache()
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/store-transfers"])
                 async let transfersTask: () = loadTransfers(showSpinner: false)
                 async let statsTask: () = loadStats()
                 _ = await (transfersTask, statsTask)
             }
             
         }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            startReloadTransfers()
+        }
         .background(Color.pageBackground.ignoresSafeArea(.all))
-        .navigationTitle("门店调拨")
-        .navigationBarTitleDisplayMode(.inline)
+        .storeScopedToolbar(title: "门店调拨")
         .sheet(isPresented: $isCreateSheetShowing) {
             TransferFormView(stores: stores) {
                 startReloadTransfers()
@@ -388,7 +372,7 @@ public struct TransfersView: View {
 
     private func loadStats() async {
         do {
-            let res = try await ApiClient.shared.fetchTransferStats(storeId: selectedStoreId)
+            let res = try await ApiClient.shared.fetchTransferStats(storeId: session.selectedStoreId)
             guard !Task.isCancelled else { return }
             self.stats = res
         } catch {
@@ -406,7 +390,7 @@ public struct TransfersView: View {
                 keyword: searchText.trimmingCharacters(in: .whitespacesAndNewlines),
                 status: selectedStatus,
                 overdueOnly: overdueOnly,
-                storeId: selectedStoreId
+                storeId: session.selectedStoreId
             )
             guard !Task.isCancelled else { return }
             guard currentTaskID == taskID else { return }
@@ -606,32 +590,30 @@ public struct TransferFormView: View {
             }
             .background(Color.pageBackground.ignoresSafeArea(.all))
             .navigationTitle("新建调拨")
-            .onAppear {
-                if !isSuperAdmin && userStoreId > 0 {
-                    toStoreId = userStoreId
-                }
-            }
             .navigationBarTitleDisplayMode(.inline)
-                                .toolbar {
+            .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("取消") { dismiss() }
                 }
             }
-        .onAppear {
-                if let userStoreId = session.currentUser?.storeId, userStoreId > 0 {
-                    fromStoreId = userStoreId
-                } else if let firstStore = stores.first {
-                    fromStoreId = firstStore.id
-                }
-                if let secondStore = stores.first(where: { $0.id != fromStoreId }) {
-                    toStoreId = secondStore.id
+            .onAppear {
+                if !isSuperAdmin && userStoreId > 0 {
+                    toStoreId = userStoreId
+                    fromStoreId = stores.first(where: { $0.id != userStoreId })?.id ?? -1
+                } else {
+                    if let currentUserStoreId = session.currentUser?.storeId, currentUserStoreId > 0 {
+                        fromStoreId = currentUserStoreId
+                    } else if let firstStore = stores.first {
+                        fromStoreId = firstStore.id
+                    }
+                    if let secondStore = stores.first(where: { $0.id != fromStoreId }) {
+                        toStoreId = secondStore.id
+                    }
                 }
                 
                 // 默认 7 天后归还
                 let future = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
-                let formatter = DateFormatter()
-                formatter.dateFormat = "yyyy-MM-dd"
-                expectedReturnDate = formatter.string(from: future)
+                expectedReturnDate = DateFormatter.yyyyMMdd.string(from: future)
             }
         }
     }
@@ -1057,7 +1039,7 @@ public struct TransferDetailView: View {
         }
         .refreshable {
             // 下拉刷新不设 isLoading，避免触发 UI 结构重建导致 SwiftUI 误杀任务
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/store-transfers/\(id)"])
             await loadDetail(showSpinner: false)
         }
         .sheet(item: $returnDialogItem) { item in

@@ -145,29 +145,60 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
         return (false, nil, "无法识别为有效的服务器配置格式")
     }
 
-    private override init() { super.init() }
-    
-    // MARK: - Generic Response Cache
-    private struct CacheEntry {
-        let data: Data
-        let savedAt: Date
+    private override init() {
+        super.init()
+        #if os(iOS)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.clearMemoryCacheOnly()
+        }
+        #endif
     }
     
-    private var memoryCache: [String: CacheEntry] = [:]
+    // MARK: - Generic Response Cache
+    private final class CacheEntryObject: NSObject {
+        let data: Data
+        let savedAt: Date
+        init(data: Data, savedAt: Date) {
+            self.data = data
+            self.savedAt = savedAt
+        }
+    }
+    
+    private let memoryCache: NSCache<NSString, CacheEntryObject> = {
+        let cache = NSCache<NSString, CacheEntryObject>()
+        cache.totalCostLimit = 64 * 1024 * 1024 // 64 MB 内存缓存上限
+        cache.countLimit = 256
+        return cache
+    }()
+    private var memoryKeys = Set<String>()
     private var cacheGeneration = 0
     private let cacheQueue = DispatchQueue(label: "com.tcm.apiCache", attributes: .concurrent)
+    private let diskQueue = DispatchQueue(label: "com.tcm.apiDiskCache", qos: .utility)
+
+    private func clearMemoryCacheOnly() {
+        cacheQueue.async(flags: .barrier) {
+            self.memoryCache.removeAllObjects()
+            self.memoryKeys.removeAll()
+        }
+    }
 
     // MARK: - Disk Cache Utils
-    private func cacheFileURL(for key: String) -> URL {
+    private func cacheFileURL(for key: String, createDirectory: Bool = false) -> URL {
         let fileName = Data(key.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
         let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("api_cache")
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: cacheDir.path)
+        if createDirectory && !FileManager.default.fileExists(atPath: cacheDir.path) {
+            try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: cacheDir.path)
+        }
         return cacheDir.appendingPathComponent(fileName)
     }
     
     private func saveToDiskCache(key: String, data: Data) {
-        let fileURL = cacheFileURL(for: key)
+        let fileURL = cacheFileURL(for: key, createDirectory: true)
         try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
     
@@ -179,6 +210,14 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
             return nil
         }
         return try? Data(contentsOf: fileURL)
+    }
+
+    private func loadFromDiskCacheAsync(key: String, ttl: TimeInterval) async -> Data? {
+        await withCheckedContinuation { continuation in
+            diskQueue.async {
+                continuation.resume(returning: self.loadFromDiskCache(key: key, ttl: ttl))
+            }
+        }
     }
     
     private func removeDiskCache(prefixes: [String]) {
@@ -276,18 +315,43 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
         
         cacheQueue.async(flags: .barrier) {
             self.cacheGeneration &+= 1
-            self.memoryCache = self.memoryCache.filter { entry in
-                !prefixes.contains { entry.key.starts(with: $0) }
+            let keysToRemove = self.memoryKeys.filter { key in
+                prefixes.contains { key.starts(with: $0) }
             }
+            for key in keysToRemove {
+                self.memoryCache.removeObject(forKey: key as NSString)
+                self.memoryKeys.remove(key)
+            }
+        }
+        diskQueue.async {
             self.removeDiskCache(prefixes: prefixes)
         }
     }
     
+    public func invalidateCache(prefixes: [String]) {
+        cacheQueue.async(flags: .barrier) {
+            self.cacheGeneration &+= 1
+            let keysToRemove = self.memoryKeys.filter { key in
+                prefixes.contains { key.starts(with: $0) || key.starts(with: "bytes_" + $0) }
+            }
+            for key in keysToRemove {
+                self.memoryCache.removeObject(forKey: key as NSString)
+                self.memoryKeys.remove(key)
+            }
+        }
+        diskQueue.async {
+            let expandedPrefixes = prefixes + prefixes.map { "bytes_" + $0 }
+            self.removeDiskCache(prefixes: expandedPrefixes)
+        }
+    }
 
     public func clearResponseCache() {
         cacheQueue.async(flags: .barrier) {
             self.cacheGeneration &+= 1
-            self.memoryCache.removeAll()
+            self.memoryCache.removeAllObjects()
+            self.memoryKeys.removeAll()
+        }
+        diskQueue.async {
             self.clearAllDiskCache()
         }
     }
@@ -311,17 +375,18 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
             if let ttl = getCacheTTL(for: path) {
                 var cachedData: Data? = nil
                 cacheQueue.sync {
-                    if let entry = memoryCache[cacheKey], Date().timeIntervalSince(entry.savedAt) < ttl {
+                    if let entry = memoryCache.object(forKey: cacheKey as NSString), Date().timeIntervalSince(entry.savedAt) < ttl {
                         cachedData = entry.data
                     }
                 }
                 
                 if cachedData == nil {
-                    // Try disk cache
-                    if let diskData = loadFromDiskCache(key: cacheKey, ttl: ttl) {
+                    // Try disk cache on diskQueue so it stays ordered after async invalidations
+                    if let diskData = await loadFromDiskCacheAsync(key: cacheKey, ttl: ttl) {
                         cachedData = diskData
                         cacheQueue.async(flags: .barrier) {
-                            self.memoryCache[cacheKey] = CacheEntry(data: diskData, savedAt: Date())
+                            self.memoryCache.setObject(CacheEntryObject(data: diskData, savedAt: Date()), forKey: cacheKey as NSString, cost: diskData.count)
+                            self.memoryKeys.insert(cacheKey)
                         }
                     }
                 }
@@ -333,7 +398,10 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
                         }.value
                     } catch {
                         cacheQueue.async(flags: .barrier) {
-                            self.memoryCache.removeValue(forKey: cacheKey)
+                            self.memoryCache.removeObject(forKey: cacheKey as NSString)
+                            self.memoryKeys.remove(cacheKey)
+                        }
+                        diskQueue.async {
                             self.removeDiskCache(prefixes: [cacheKey])
                         }
                     }
@@ -428,7 +496,11 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
                 if self.getCacheTTL(for: path) != nil {
                     self.cacheQueue.async(flags: .barrier) {
                         guard self.cacheGeneration == requestCacheGeneration else { return }
-                        self.memoryCache[cacheKey] = CacheEntry(data: targetData, savedAt: Date())
+                        self.memoryCache.setObject(CacheEntryObject(data: targetData, savedAt: Date()), forKey: cacheKey as NSString, cost: targetData.count)
+                        self.memoryKeys.insert(cacheKey)
+                    }
+                    self.diskQueue.async {
+                        guard self.cacheQueue.sync(execute: { self.cacheGeneration == requestCacheGeneration }) else { return }
                         self.saveToDiskCache(key: cacheKey, data: targetData)
                     }
                 }
@@ -593,7 +665,8 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
     
     public func revokeSession(jti: String) async throws {
         struct EmptyResponse: Decodable {}
-        let _: EmptyResponse = try await request(path: "/auth/sessions/\(jti)", method: "DELETE")
+        let encodedJti = jti.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jti
+        let _: EmptyResponse = try await request(path: "/auth/sessions/\(encodedJti)", method: "DELETE")
     }
     // MARK: - 2. 处方管理接口
     public func fetchPrescriptions(
@@ -674,7 +747,8 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
     }
     
     public func getRelatedPackages(pickupCode: String) async throws -> [PackageModel] {
-        return try await request(path: "/admin/packages/related/\(pickupCode)")
+        let encoded = pickupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? pickupCode
+        return try await request(path: "/admin/packages/related/\(encoded)")
     }
 
     public func verifyPackage(code: String, pickupMethod: Int = 0, expressTrackingNo: String = "", pickupProxyName: String? = nil, pickupProxyPhone: String? = nil, additionalPackageIds: [Int]? = nil, pickupQrContent: String? = nil) async throws -> PackageModel {
@@ -706,7 +780,8 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
     }
     
     public func fetchPackageByCode(pickupCode: String) async throws -> PackageModel {
-        return try await request(path: "/admin/packages/by-code/\(pickupCode)")
+        let encoded = pickupCode.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? pickupCode
+        return try await request(path: "/admin/packages/by-code/\(encoded)")
     }
     
     // MARK: - 5. 门店列表
@@ -807,8 +882,9 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
     }
     
     // MARK: - 11. 差异商品与统计
-    public func fetchDifferences(page: Int = 1, pageSize: Int = 30) async throws -> [DifferenceProductModel] {
-        let params: [String: String] = ["onlyDifference": "1", "page": "\(page)", "pageSize": "\(pageSize)"]
+    public func fetchDifferences(storeId: Int? = nil, page: Int = 1, pageSize: Int = 30) async throws -> [DifferenceProductModel] {
+        var params: [String: String] = ["onlyDifference": "1", "page": "\(page)", "pageSize": "\(pageSize)"]
+        if let st = storeId { params["storeId"] = "\(st)" }
         struct DiffResponse: Decodable {
             let list: [DifferenceProductModel]?
         }
@@ -941,11 +1017,9 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
         }
         var strategyData: StrategyEnvelope.StrategyData? = nil
         do {
-            let encodedFilename = fileName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fileName
-            let encodedMime = mimeType.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? mimeType
             let strategyRes: StrategyEnvelope = try await self.request(
                 path: "/admin/upload/strategy",
-                queryParams: ["category": category, "filename": encodedFilename, "mimeType": encodedMime]
+                queryParams: ["category": category, "filename": fileName, "mimeType": mimeType]
             )
             strategyData = strategyRes.data
         } catch {
@@ -1009,9 +1083,13 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
             request.setValue("Bearer \(requestToken)", forHTTPHeaderField: "Authorization")
         }
         
+        let safeFileName = fileName
+            .replacingOccurrences(of: "\"", with: "_")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
         var body = Data()
         body.append("--\(boundary)\r\n".data(using: .utf8) ?? Data())
-        body.append("Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(fileName)\"\r\n".data(using: .utf8) ?? Data())
+        body.append("Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(safeFileName)\"\r\n".data(using: .utf8) ?? Data())
         body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8) ?? Data())
         body.append(fileData)
         body.append("\r\n".data(using: .utf8) ?? Data())
@@ -1047,8 +1125,17 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
         
         cacheQueue.sync {
             // Photos change rarely, cache for 24 hours
-            if let entry = memoryCache[cacheKey], Date().timeIntervalSince(entry.savedAt) < 24 * 60 * 60 {
+            if let entry = memoryCache.object(forKey: cacheKey as NSString), Date().timeIntervalSince(entry.savedAt) < 24 * 60 * 60 {
                 cachedData = entry.data
+            }
+        }
+        
+        if cachedData == nil,
+           let diskData = await loadFromDiskCacheAsync(key: cacheKey, ttl: 24 * 60 * 60) {
+            cachedData = diskData
+            cacheQueue.async(flags: .barrier) {
+                self.memoryCache.setObject(CacheEntryObject(data: diskData, savedAt: Date()), forKey: cacheKey as NSString, cost: diskData.count)
+                self.memoryKeys.insert(cacheKey)
             }
         }
         
@@ -1084,7 +1171,11 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
         
         cacheQueue.async(flags: .barrier) {
             guard self.cacheGeneration == requestCacheGeneration else { return }
-            self.memoryCache[cacheKey] = CacheEntry(data: data, savedAt: Date())
+            self.memoryCache.setObject(CacheEntryObject(data: data, savedAt: Date()), forKey: cacheKey as NSString, cost: data.count)
+            self.memoryKeys.insert(cacheKey)
+        }
+        diskQueue.async {
+            guard self.cacheQueue.sync(execute: { self.cacheGeneration == requestCacheGeneration }) else { return }
             self.saveToDiskCache(key: cacheKey, data: data)
         }
         
@@ -1307,13 +1398,14 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
         let _: EmptyResponse = try await request(path: "/admin/product-differences/logs/\(logId)/reverse", method: "POST", body: ["reason": reason])
     }
     
-    public func fetchProductCatalog(keyword: String = "") async throws -> [DifferenceProductModel] {
+    public func fetchProductCatalog(keyword: String = "", storeId: Int? = nil) async throws -> [DifferenceProductModel] {
         struct Res: Decodable {
             let list: [DifferenceProductModel]?
         }
-        var qp: [String: String]? = nil
-        if !keyword.isEmpty { qp = ["keyword": keyword] }
-        let r: Res = try await request(path: "/admin/product-catalog", queryParams: qp)
+        var qp: [String: String] = [:]
+        if !keyword.isEmpty { qp["keyword"] = keyword }
+        if let st = storeId { qp["storeId"] = "\(st)" }
+        let r: Res = try await request(path: "/admin/product-catalog", queryParams: qp.isEmpty ? nil : qp)
         return r.list ?? []
     }
     

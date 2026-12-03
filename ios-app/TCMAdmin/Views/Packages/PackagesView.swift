@@ -12,8 +12,6 @@ public struct PackagesView: View {
     @State private var loadTask: Task<Void, Never>? = nil
     @State private var splitSelectedDetailId: Int? = nil
     @State private var packages: [PackageModel] = []
-    @State private var stores: [StoreItem] = []
-    @State private var selectedStoreId: Int? = nil
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
     @State private var isCreateSheetShowing = false
@@ -171,23 +169,6 @@ public struct PackagesView: View {
                         }
                     }
                 }
-                
-                if showStore && !stores.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            SegmentedButton(label: "全部门店", isSelected: selectedStoreId == nil) {
-                                selectedStoreId = nil
-                                startLoadPackages()
-                            }
-                            ForEach(stores) { store in
-                                SegmentedButton(label: store.name, isSelected: selectedStoreId == store.id) {
-                                    selectedStoreId = store.id
-                                startLoadPackages()
-                                }
-                            }
-                        }
-                    }
-                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -246,7 +227,7 @@ public struct PackagesView: View {
             }
             } // Close VStack
             .refreshable {
-                ApiClient.shared.clearResponseCache()
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/packages"])
                 await loadPackages()
             }
         }
@@ -255,20 +236,12 @@ public struct PackagesView: View {
                 startLoadPackages()
             }
         }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            startLoadPackages()
+        }
         .scrollDismissesKeyboard(.interactively)
         .task {
-            // 并行加载门店列表与包裹数据，减少首屏等待时间
-            if showStore && stores.isEmpty {
-                async let storesTask: () = {
-                    if let sts = try? await ApiClient.shared.fetchStores() {
-                        await MainActor.run { self.stores = sts }
-                    }
-                }()
-                async let packagesTask: () = loadPackages()
-                _ = await (storesTask, packagesTask)
-            } else {
-                await loadPackages()
-            }
+            await loadPackages()
         }
         .onDisappear {
             searchTask?.cancel()
@@ -295,7 +268,7 @@ public struct PackagesView: View {
             let res = try await ApiClient.shared.fetchPackages(
                 status: selectedStatus,
                 keyword: searchText.trimmingCharacters(in: .whitespacesAndNewlines),
-                storeId: selectedStoreId,
+                storeId: session.selectedStoreId,
                 sortBy: selectedSortBy
             )
             guard !Task.isCancelled else { return }

@@ -9,10 +9,8 @@ public struct PrescriptionsView: View {
     @State private var searchText = ""
     @State private var selectedStatus: Int? = nil // nil: 全部, 0: 进行中, 1: 已完成, 2: 已取消
     @State private var selectedDoctorId: Int? = nil
-    @State private var selectedStoreId: Int? = nil
     
     @State private var doctors: [DoctorItem] = []
-    @State private var stores: [StoreItem] = []
     @State private var prescriptions: [PrescriptionItem] = []
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
@@ -168,32 +166,6 @@ public struct PrescriptionsView: View {
                         }
                     }
                 }
-                
-                // 5. 门店筛选 (超管可见)
-                if isSuperAdmin && !stores.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            SegmentedButton(
-                                label: "全部门店",
-                                isSelected: selectedStoreId == nil,
-                                action: {
-                                    selectedStoreId = nil
-                                    startLoadPrescriptions()
-                                }
-                            )
-                            ForEach(stores) { store in
-                                SegmentedButton(
-                                    label: store.name,
-                                    isSelected: selectedStoreId == store.id,
-                                    action: {
-                                        selectedStoreId = store.id
-                                        startLoadPrescriptions()
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -247,7 +219,7 @@ public struct PrescriptionsView: View {
                     .padding(16)
                 }
                 .refreshable {
-                    ApiClient.shared.clearResponseCache()
+                    ApiClient.shared.invalidateCache(prefixes: ["/admin/prescriptions", "/admin/doctors", "/stores"])
                     await loadPrescriptions()
                 }
                 
@@ -255,7 +227,7 @@ public struct PrescriptionsView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ListNeedsRefresh_Prescriptions"))) { _ in
-            ApiClient.shared.clearResponseCache()
+            ApiClient.shared.invalidateCache(prefixes: ["/admin/prescriptions"])
             startLoadPrescriptions()
         }
         .sheet(item: $planPrescription) { rx in
@@ -278,21 +250,20 @@ public struct PrescriptionsView: View {
         } message: {
             Text("确定要删除 \(itemToDelete?.patientName ?? "患者") 的处方吗？此操作不可撤销。")
         }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            startLoadPrescriptions()
+        }
         .scrollDismissesKeyboard(.interactively)
         .task {
-            // 三个请求完全并行：医生列表、门店列表、处方列表
             async let fetchedDocs = ApiClient.shared.fetchDoctors()
-            async let fetchedStores = ApiClient.shared.fetchStores()
             async let prescriptionsTask: () = loadPrescriptions()
             if let docs = try? await fetchedDocs { self.doctors = docs }
-            if let sts = try? await fetchedStores { self.stores = sts }
             await prescriptionsTask
         }
         .onDisappear {
             loadTask?.cancel()
         }
-        .navigationTitle("处方管理")
-        .navigationBarTitleDisplayMode(.inline)
+        .storeScopedToolbar(title: "处方管理")
     }
     
     private func startLoadPrescriptions() {
@@ -304,11 +275,12 @@ public struct PrescriptionsView: View {
         let taskID = UUID()
         currentTaskID = taskID
         isLoading = true
+        errorMessage = nil
         do {
             let result = try await ApiClient.shared.fetchPrescriptions(
                 status: selectedStatus,
                 keyword: searchText,
-                storeId: selectedStoreId,
+                storeId: session.selectedStoreId,
                 doctorId: selectedDoctorId
             )
             guard !Task.isCancelled else { return }
@@ -829,6 +801,16 @@ public struct PrescriptionDetailView: View {
         } message: {
             Text("确认删除该处方吗？如果该处方已关联加工计划，可能无法删除。")
         }
+        .confirmationDialog("确定要取消该加工计划吗？", isPresented: $showCancelPlanDialog, titleVisibility: .visible) {
+            Button("确认取消计划", role: .destructive) {
+                if let planId = confirmCancelPlanId {
+                    cancelPlan(planId)
+                }
+            }
+            Button("保留计划", role: .cancel) {
+                confirmCancelPlanId = nil
+            }
+        }
         .background(Color.pageBackground.ignoresSafeArea(.all))
         .navigationTitle("处方详情")
         .navigationBarTitleDisplayMode(.inline)
@@ -838,7 +820,7 @@ public struct PrescriptionDetailView: View {
         let taskID = UUID()
         currentTaskID = taskID
         isLoading = true
-        ApiClient.shared.clearResponseCache()
+        ApiClient.shared.invalidateCache(prefixes: ["/admin/prescriptions/\(id)"])
         prescription = try? await ApiClient.shared.fetchPrescriptionDetail(id: id)
         if currentTaskID == taskID { isLoading = false }
     }
@@ -926,6 +908,28 @@ public struct PrescriptionDetailView: View {
             } catch {
                 await MainActor.run {
                     self.errorMessage = "删除计划失败: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func cancelPlan(_ planId: Int) {
+        guard !isBusy else { return }
+        isBusy = true
+        Task {
+            defer {
+                Task { @MainActor in
+                    self.isBusy = false
+                    self.confirmCancelPlanId = nil
+                }
+            }
+            do {
+                try await ApiClient.shared.cancelPlan(id: planId)
+                NotificationCenter.default.post(name: NSNotification.Name("ListNeedsRefresh_Processing"), object: nil)
+                await reloadDetail()
+            } catch {
+                await MainActor.run {
+                    self.errorMessage = "取消计划失败: \(error.localizedDescription)"
                 }
             }
         }

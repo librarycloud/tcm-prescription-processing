@@ -125,9 +125,7 @@ internal fun PrescriptionsScreen(
     val keyword by viewModel.keyword.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsStateWithLifecycle()
     val doctorId by viewModel.doctorId.collectAsStateWithLifecycle()
-    val selectedStoreId by viewModel.storeId.collectAsStateWithLifecycle()
     val doctors by viewModel.doctors.collectAsStateWithLifecycle()
-    val stores by viewModel.stores.collectAsStateWithLifecycle()
     
     val items = viewModel.prescriptionsFlow.collectAsLazyPagingItems()
     
@@ -146,12 +144,6 @@ internal fun PrescriptionsScreen(
         if (reloadRevision > 0) {
             com.tcm.admin.ApiClient.clearResponseCache(context)
             items.refresh()
-        }
-    }
-    
-    LaunchedEffect(stores) {
-        if (!isSuperAdmin(user) && stores.size == 1 && selectedStoreId == null) {
-            viewModel.updateFilters(newStoreId = stores.first().optInt("id"))
         }
     }
     
@@ -222,13 +214,6 @@ internal fun PrescriptionsScreen(
                         SegmentedButton(doctor.displayField("name", "医生"), doctorId == doctorValue, onClick = { viewModel.updateFilters(newDoctorId = doctorValue) })
                     }
                 }
-            }
-        }
-
-        if (isSuperAdmin(user) && stores.isNotEmpty()) {
-            item(key = "stores_filter") {
-                Spacer(Modifier.height(8.dp))
-                StoreChipsRow(stores, selectedStoreId?.toString() ?: "", onSelectStore = { viewModel.updateFilters(newStoreId = it.toIntOrNull()) })
             }
         }
 
@@ -1124,7 +1109,13 @@ internal fun PrescriptionFormScreen(initial: JSONObject, user: JSONObject?, onSa
     var totalDose by remember(initial) { mutableStateOf(initial.displayField("totalDose", "1")) }
     var doctorId by remember(initial) { mutableStateOf<Int?>(initial.optJSONObject("doctor")?.optInt("id") ?: initial.optInt("doctorId").takeIf { it > 0 }) }
     var sourceId by remember(initial) { mutableStateOf<Int?>(initial.optJSONObject("source")?.optInt("id") ?: initial.optInt("sourceId").takeIf { it > 0 }) }
-    var storeId by remember(initial) { mutableStateOf<Int?>(initial.optJSONObject("store")?.optInt("id") ?: initial.optInt("storeId").takeIf { it > 0 }) }
+    var storeId by remember(initial) {
+        mutableStateOf<Int?>(
+            initial.optJSONObject("store")?.optInt("id")
+                ?: initial.optInt("storeId").takeIf { it > 0 }
+                ?: if (initial.has("id")) null else StoreScope.selectedStoreId.value
+        )
+    }
     var external by remember(initial) { mutableStateOf(initial.optBoolean("isExternal")) }
     var externalHospital by remember(initial) { mutableStateOf(initial.displayField("externalHospital", "")) }
     var externalDoctor by remember(initial) { mutableStateOf(initial.displayField("externalDoctor", "")) }

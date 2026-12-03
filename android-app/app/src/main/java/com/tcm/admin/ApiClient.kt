@@ -427,6 +427,7 @@ object ApiClient {
         clearE6ImportCache(context)
         clearResponseCache(context)
         clearProcessingPhotoCache(context)
+        StoreScope.clear(context)
     }
 
     val isAuthenticated: Boolean
@@ -721,8 +722,9 @@ object ApiClient {
     ).getJSONObject("data")
     suspend fun availableStores(): JSONArray = arrayData(request("/stores?page=1&pageSize=100&status=1").opt("data"))
     suspend fun differences(): JSONArray = differenceProducts()
-    suspend fun productCatalog(keyword: String = ""): JSONArray = list(request(
+    suspend fun productCatalog(keyword: String = "", storeId: Int? = null): JSONArray = list(request(
         "/admin/products?page=1&pageSize=100" +
+            (storeId?.let { "&storeId=$it" } ?: "") +
             (keyword.takeIf { it.isNotBlank() }?.let { "&keyword=${java.net.URLEncoder.encode(it.trim(), "UTF-8")}" } ?: "")
     ).getJSONObject("data"))
     suspend fun differenceSummary(storeId: Int? = null): JSONObject {
@@ -745,8 +747,11 @@ object ApiClient {
             }
         }
     }
-    suspend fun differenceProductsPaged(page: Int = 1, pageSize: Int = 10): JSONObject {
-        val data = request("/admin/products?onlyDifference=1&page=$page&pageSize=$pageSize").getJSONObject("data")
+    suspend fun differenceProductsPaged(storeId: Int? = null, page: Int = 1, pageSize: Int = 10): JSONObject {
+        val data = request(
+            "/admin/products?onlyDifference=1&page=$page&pageSize=$pageSize" +
+                (storeId?.let { "&storeId=$it" } ?: "")
+        ).getJSONObject("data")
         val list = data.optJSONArray("list") ?: data.optJSONArray("items") ?: JSONArray()
         val normalized = JSONArray().also { result ->
             for (index in 0 until list.length()) {
@@ -769,8 +774,11 @@ object ApiClient {
             }
         }
     }
-    suspend fun differenceLogsPaged(page: Int = 1, pageSize: Int = 10): JSONObject {
-        val data = request("/admin/product-differences/logs?page=$page&pageSize=$pageSize").getJSONObject("data")
+    suspend fun differenceLogsPaged(storeId: Int? = null, page: Int = 1, pageSize: Int = 10): JSONObject {
+        val data = request(
+            "/admin/product-differences/logs?page=$page&pageSize=$pageSize" +
+                (storeId?.let { "&storeId=$it" } ?: "")
+        ).getJSONObject("data")
         val source = data.optJSONArray("list") ?: data.optJSONArray("items") ?: JSONArray()
         val normalized = JSONArray().also { result ->
             for (index in 0 until source.length()) {

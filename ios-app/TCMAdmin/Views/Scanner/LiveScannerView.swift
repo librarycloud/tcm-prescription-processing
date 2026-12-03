@@ -9,6 +9,7 @@ final class SharedCameraManager {
     
     let sessionQueue = DispatchQueue(label: "com.tcm.cameraqueue")
     var captureSession: AVCaptureSession?
+    var activeVideoDevice: AVCaptureDevice?
     var metadataOutput: AVCaptureMetadataOutput?
     var videoDataOutput: AVCaptureVideoDataOutput?
     var isConfigured = false
@@ -18,8 +19,16 @@ final class SharedCameraManager {
     
     func preload() {
         sessionQueue.async {
-            guard !self.isConfigured else { return }
             let status = AVCaptureDevice.authorizationStatus(for: .video)
+            if self.isConfigured {
+                if self.configurationError != nil && status == .authorized {
+                    // User granted camera access in Settings after an earlier denial.
+                    self.configurationError = nil
+                    self.isConfigured = false
+                } else {
+                    return
+                }
+            }
             if status == .notDetermined {
                 AVCaptureDevice.requestAccess(for: .video) { granted in
                     self.sessionQueue.async {
@@ -82,6 +91,7 @@ final class SharedCameraManager {
         }
 
         session.addInput(videoInput)
+        self.activeVideoDevice = videoDevice
 
         let mOutput = AVCaptureMetadataOutput()
         if session.canAddOutput(mOutput) {
@@ -127,6 +137,7 @@ final class SharedCameraManager {
         sessionQueue.async {
             self.captureSession?.stopRunning()
             self.captureSession = nil
+            self.activeVideoDevice = nil
             self.metadataOutput = nil
             self.videoDataOutput = nil
             self.configurationError = nil
@@ -189,10 +200,15 @@ public struct LiveScannerView: View {
     @State private var scanLineScreenPercentage: Double = 0.44
     
     nonisolated(unsafe) var enableOCR: Bool = false
+    var onScanned: ((String) -> Void)? = nil
     
-    public init(enableOCR: Bool = false) { self.enableOCR = enableOCR }
+    public init(enableOCR: Bool = false, onScanned: ((String) -> Void)? = nil) {
+        self.enableOCR = enableOCR
+        self.onScanned = onScanned
+    }
     
     public var body: some View {
+        GeometryReader { rootGeo in
         ZStack {
             // 相机未就绪时，纯黑背景防止白条/灰色透出
             Color.black.ignoresSafeArea()
@@ -214,10 +230,7 @@ public struct LiveScannerView: View {
             VStack {
                 HStack {
                     Button(action: {
-                        // Update the cover binding explicitly; this still works when the
-                        // presentation is owned by Router rather than the local dismiss action.
-                        router.isScannerPresented = false
-                        dismiss()
+                        closeScanner()
                     }) {
                         Image(systemName: "xmark.circle.fill")
                             .scaledFont(32)
@@ -258,13 +271,20 @@ public struct LiveScannerView: View {
                             .shadow(color: .appPrimary, radius: 4)
                             .background(
                                 GeometryReader { geo in
-                                    Color.clear.onAppear {
-                                        let globalMidY = geo.frame(in: .global).midY
-                                        let screenH = UIScreen.main.bounds.height
-                                        if screenH > 0 {
-                                            self.scanLineScreenPercentage = globalMidY / screenH
+                                    Color.clear
+                                        .onAppear {
+                                            let globalMidY = geo.frame(in: .global).midY
+                                            let screenH = rootGeo.size.height
+                                            if screenH > 0 {
+                                                self.scanLineScreenPercentage = globalMidY / screenH
+                                            }
                                         }
-                                    }
+                                        .onChange(of: rootGeo.size.height) { _, newHeight in
+                                            let globalMidY = geo.frame(in: .global).midY
+                                            if newHeight > 0 {
+                                                self.scanLineScreenPercentage = globalMidY / newHeight
+                                            }
+                                        }
                                 }
                             )
                     }
@@ -320,8 +340,8 @@ public struct LiveScannerView: View {
         }
         .alert("设备信息", item: $equipmentAlertData) { equip in
             Button("前往加工管理") {
-                dismiss()
-                // 切换到加工管理 Tab
+                closeScanner()
+                NotificationCenter.default.post(name: NSNotification.Name("SwitchMainTab"), object: 2)
             }
             Button("关闭", role: .cancel) {}
         } message: { equip in
@@ -333,14 +353,21 @@ public struct LiveScannerView: View {
             Text(scanError ?? "")
         }
         .onDisappear {
-            router.isScannerPresented = false
+            if onScanned == nil {
+                router.isScannerPresented = false
+                router.scannerOnScanned = nil
+            }
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(true)
+        }
     }
     
     private func closeScanner() {
-        router.isScannerPresented = false
+        if onScanned == nil {
+            router.isScannerPresented = false
+            router.scannerOnScanned = nil
+        }
         dismiss()
     }
     
@@ -359,10 +386,18 @@ public struct LiveScannerView: View {
             AudioServicesPlaySystemSound(1057)
         }
         
+        if let localCallback = onScanned {
+            isResolving = true
+            closeScanner()
+            localCallback(code)
+            return
+        }
+
         if let onScanned = router.scannerOnScanned {
+            isResolving = true
+            router.scannerOnScanned = nil
             closeScanner()
             onScanned(code)
-            router.scannerOnScanned = nil
             return
         }
         
@@ -487,6 +522,7 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
     /// 对标 Android ocrInFlight：防止单次推理 > 500ms 时任务叠加
     nonisolated(unsafe) private var ocrInFlight: Bool = false
     nonisolated(unsafe) private var isStopped = false
+    private var currentTorchOn: Bool? = nil
 
     // PaddleOCR Engine
     nonisolated(unsafe) private var ocrEngine: OCREngine?
@@ -494,15 +530,15 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
     // 复用 CIContext，创建代价极高，绝对不能每帧 new 一个
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-    // MARK: - Scan state (被误删的原始实现)
+    // MARK: - Scan state
 
     @discardableResult
     nonisolated func claimScan() -> Bool {
-        var claimed = false
         scanStateQueue.sync {
-            if !hasScanned { hasScanned = true; claimed = true }
+            guard !hasScanned else { return false }
+            hasScanned = true
+            return true
         }
-        return claimed
     }
 
     nonisolated func releaseScan() {
@@ -513,19 +549,62 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
         scanStateQueue.sync { hasScanned }
     }
 
+    nonisolated func isScanStopped() -> Bool {
+        scanStateQueue.sync { isStopped }
+    }
+
+    nonisolated func tryBeginOCRFrame(now: Date) -> Bool {
+        scanStateQueue.sync {
+            guard !hasScanned, !isStopped, !ocrInFlight else { return false }
+            let throttleMs: TimeInterval
+            if consecutiveEmptyFrames >= 6 {
+                throttleMs = 0.250 // 空白视野：主动拉长至 250ms
+            } else if consecutiveEmptyFrames >= 3 {
+                throttleMs = 0.120 // 过渡阶段
+            } else {
+                throttleMs = 0.0   // 发现目标文字：满速识别，零延迟响应
+            }
+            guard now.timeIntervalSince(lastOcrScanTime) >= throttleMs else { return false }
+            lastOcrScanTime = now
+            ocrInFlight = true
+            return true
+        }
+    }
+
+    nonisolated func finishOCRFrame(hadText: Bool?) {
+        scanStateQueue.sync {
+            ocrInFlight = false
+            if let hadText {
+                consecutiveEmptyFrames = hadText ? 0 : (consecutiveEmptyFrames + 1)
+            }
+        }
+    }
+
     // MARK: - Camera control
 
     func setTorch(on: Bool) {
-        guard let device = AVCaptureDevice.default(for: .video), device.hasTorch else { return }
-        try? device.lockForConfiguration()
-        device.torchMode = on ? .on : .off
-        device.unlockForConfiguration()
+        guard currentTorchOn != on else { return }
+        currentTorchOn = on
+        sessionQueue.async {
+            guard let device = SharedCameraManager.shared.activeVideoDevice ?? AVCaptureDevice.default(for: .video),
+                  device.hasTorch else { return }
+            do {
+                try device.lockForConfiguration()
+                device.torchMode = on ? .on : .off
+                device.unlockForConfiguration()
+            } catch {
+                print("Failed to set torch: \(error)")
+            }
+        }
     }
 
     func stopScanner() {
-        isStopped = true
-        ocrInFlight = false
-        scanStateQueue.sync { hasScanned = false }
+        scanStateQueue.sync {
+            isStopped = true
+            ocrInFlight = false
+            hasScanned = false
+        }
+        setTorch(on: false)
         sessionQueue.async { [weak self] in
             guard let self else { return }
             self.captureSession?.stopRunning()
@@ -547,7 +626,9 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
     }
     
     private func setupCamera() {
-        isStopped = false
+        scanStateQueue.sync {
+            isStopped = false
+        }
         SharedCameraManager.shared.preload()
         if enableOCR {
             Task { @MainActor [weak self] in
@@ -568,7 +649,7 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
     }
 
     private func waitForCameraConfiguration(attempt: Int = 0) {
-        guard !isStopped else { return }
+        guard !isScanStopped() else { return }
         guard attempt < 200 else {
             DispatchQueue.main.async { [weak self] in
                 self?.onError?("相机初始化超时，请关闭扫码页后重试。")
@@ -577,7 +658,7 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
         }
 
         sessionQueue.async { [weak self] in
-            guard let self = self, !self.isStopped else { return }
+            guard let self = self, !self.isScanStopped() else { return }
             guard SharedCameraManager.shared.isConfigured else {
                 self.sessionQueue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                     self?.waitForCameraConfiguration(attempt: attempt + 1)
@@ -610,7 +691,7 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
         }
 
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, !self.isScanStopped() else { return }
 
             let preview = AVCaptureVideoPreviewLayer(session: session)
             preview.videoGravity = .resizeAspectFill
@@ -638,6 +719,7 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
     // Swift ICU正则中中文算word字符，\b无法匹配“中文+数字”的边界。改用负向前瞻/后顾
     nonisolated private static let candidate9Pattern = try! NSRegularExpression(pattern: #"(?i)(?<![0-9A-Za-z])[0-9A-Za-z|!〇\s.\-_]{8,24}(?![0-9A-Za-z])"#)
     nonisolated private static let standalone9Pattern = try! NSRegularExpression(pattern: #"(?<!\d)\d{9}(?!\d)"#)
+    nonisolated private static let longDigitsPattern = try! NSRegularExpression(pattern: #"\d{10,}"#)
     nonisolated private static let excludeLinePattern = try! NSRegularExpression(pattern: "(?i)(phone|tel|电话|联系|日期|date|time|时间|网点|门店)")
 
 
@@ -757,7 +839,7 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
                 let distance = abs(row.centerY - boxCenterY)
                 if excludeLinePattern.firstMatch(in: rawLine, range: NSRange(rawLine.startIndex..., in: rawLine)) != nil { continue }
                 let collapsed = tokenCharPattern.stringByReplacingMatches(in: rawLine, range: NSRange(rawLine.startIndex..., in: rawLine), withTemplate: "")
-                if (try? NSRegularExpression(pattern: #"\d{10,}"#))?.firstMatch(in: collapsed, range: NSRange(collapsed.startIndex..., in: collapsed)) != nil { continue }
+                if Self.longDigitsPattern.firstMatch(in: collapsed, range: NSRange(collapsed.startIndex..., in: collapsed)) != nil { continue }
                 for m in standalone9Pattern.matches(in: collapsed, range: NSRange(collapsed.startIndex..., in: collapsed)) {
                     skuCandidates.append(CandidateResult(sku: (collapsed as NSString).substring(with: m.range), distanceToCenter: distance, isExplicit: false))
                 }
@@ -857,33 +939,21 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
         guard enableOCR else { return }
         
         autoreleasepool {
-            guard !isScanClaimed() else { return }
-            guard !isStopped else { return }
-
             let now = Date()
-            
             // 等待页面完全弹出后再开始 OCR 推理 (0.15s 动画期间不吃 CPU，保障页面顺滑)
             guard now.timeIntervalSince(scannerOpenTime) > 0.15 else { return }
-            
-            // --- 动态自适应限流 (对标 Android) ---
-            let throttleMs: TimeInterval
-            if consecutiveEmptyFrames >= 6 {
-                throttleMs = 0.250 // 空白视野：主动拉长至 250ms
-            } else if consecutiveEmptyFrames >= 3 {
-                throttleMs = 0.120 // 过渡阶段
-            } else {
-                throttleMs = 0.0   // 发现目标文字：满速识别，零延迟响应
-            }
-            guard now.timeIntervalSince(lastOcrScanTime) >= throttleMs else { return }
-            // 对标 Android ocrInFlight：推理未结束时跳过本帧，防止任务叠加
-            guard !ocrInFlight else { return }
-            lastOcrScanTime = now
 
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             guard let engine = self.ocrEngine else {
                 #if DEBUG
                 print("PaddleOCR frame skipped: engine is not ready")
                 #endif
+                return
+            }
+
+            guard tryBeginOCRFrame(now: now) else { return }
+
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                finishOCRFrame(hadText: nil)
                 return
             }
 
@@ -907,12 +977,13 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
             let cropped = translated.cropped(to: roiRect)
             
             // --- 终极核弹级优化：在交由 CPU/GPU 渲染和推理前，直接把图像长宽缩小一半 (面积缩小 4 倍) ---
-            // 这保证了即使底层 YAML 配置没生效，送入 OCR 引擎的图像也只有 432x576，彻底告别 1.3秒的漫长推理！
             let scaled = cropped.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
             
-            guard let cgImage = ciContext.createCGImage(scaled, from: scaled.extent) else { return }
+            guard let cgImage = ciContext.createCGImage(scaled, from: scaled.extent) else {
+                finishOCRFrame(hadText: nil)
+                return
+            }
 
-            ocrInFlight = true
             #if DEBUG
             print("PaddleOCR inference started: \(cgImage.width)x\(cgImage.height)")
             #endif
@@ -922,68 +993,64 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
             
             Task.detached(priority: .userInitiated) { [weak self] in
                 guard let self = self else { return }
-                defer { 
-                    Task { @MainActor in
-                        self.ocrInFlight = false 
-                    }
+                var hadTextResult: Bool? = nil
+                defer {
+                    self.finishOCRFrame(hadText: hadTextResult)
                 }
-            guard !self.isScanClaimed() else { return }
+                guard !self.isScanClaimed() else { return }
 
-            do {
-                let boxHeight = Float(cgImage.height)
-                let relativeY = max(0, min(1, (capturedPercentage - 0.2) / 0.6))
-                
-                let result = try await engine.run(cgImage, targetCenterY: Double(boxHeight) * relativeY) { [weak self] results in
-                    guard let self = self else { return false }
-                    let rows = self.buildLogicalRows(results)
-                    return self.extractSku(from: rows, boxHeight: boxHeight, scanLineScreenPercentage: capturedPercentage) != nil
-                }
-                let texts = result.results.map(\.text)
-                
-                #if DEBUG
-                print("PaddleOCR inference finished: total=\(Int(result.totalTime * 1000))ms det=\(Int(result.detectionTime * 1000))ms rec=\(Int(result.recognitionTime * 1000))ms text=\(texts)")
-                #endif
-                
-                if texts.isEmpty {
-                    self.consecutiveEmptyFrames += 1
-                    return
-                } else {
-                    self.consecutiveEmptyFrames = 0
-                }
-                
-                let rows = self.buildLogicalRows(result.results)
-                guard let sku = self.extractSku(from: rows, boxHeight: boxHeight, scanLineScreenPercentage: capturedPercentage) else {
-                    DispatchQueue.main.async {
-                        self.ocrMatchCount = 0
-                        self.lastOcrResult = nil
+                do {
+                    let boxHeight = Float(cgImage.height)
+                    let relativeY = max(0, min(1, (capturedPercentage - 0.2) / 0.6))
+                    
+                    let result = try await engine.run(cgImage, targetCenterY: Double(boxHeight) * relativeY) { [weak self] results in
+                        guard let self = self else { return false }
+                        let rows = self.buildLogicalRows(results)
+                        return self.extractSku(from: rows, boxHeight: boxHeight, scanLineScreenPercentage: capturedPercentage) != nil
                     }
-                    return
-                }
-
-                DispatchQueue.main.async {
-                    if sku == self.lastOcrResult {
-                        self.ocrMatchCount += 1
-                    } else {
-                        self.lastOcrResult = sku
-                        self.ocrMatchCount = 1
+                    let texts = result.results.map(\.text)
+                    
+                    #if DEBUG
+                    print("PaddleOCR inference finished: total=\(Int(result.totalTime * 1000))ms det=\(Int(result.detectionTime * 1000))ms rec=\(Int(result.recognitionTime * 1000))ms text=\(texts)")
+                    #endif
+                    
+                    if texts.isEmpty {
+                        hadTextResult = false
+                        return
                     }
-                    if self.ocrMatchCount >= 2 {
-                        guard self.claimScan() else { return }
-                        let finalSku = sku
+                    hadTextResult = true
+                    
+                    let rows = self.buildLogicalRows(result.results)
+                    guard let sku = self.extractSku(from: rows, boxHeight: boxHeight, scanLineScreenPercentage: capturedPercentage) else {
                         DispatchQueue.main.async {
-                            self.onScanned?(finalSku)
+                            self.ocrMatchCount = 0
+                            self.lastOcrResult = nil
                         }
-                        self.lastOcrResult = nil
-                        self.ocrMatchCount = 0
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            self.releaseScan()
+                        return
+                    }
+
+                    DispatchQueue.main.async {
+                        if sku == self.lastOcrResult {
+                            self.ocrMatchCount += 1
+                        } else {
+                            self.lastOcrResult = sku
+                            self.ocrMatchCount = 1
+                        }
+                        if self.ocrMatchCount >= 2 {
+                            guard self.claimScan() else { return }
+                            let finalSku = sku
+                            self.onScanned?(finalSku)
+                            self.lastOcrResult = nil
+                            self.ocrMatchCount = 0
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                                self?.releaseScan()
+                            }
                         }
                     }
+                } catch {
+                    print("PaddleOCR engine run failed: \(error.localizedDescription)")
                 }
-            } catch {
-                print("PaddleOCR engine run failed: \(error.localizedDescription)")
             }
-        }
         }
     }
 }
