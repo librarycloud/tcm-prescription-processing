@@ -7,20 +7,32 @@ const EXPIRY_THRESHOLDS = [
   { eventCode: 'EXPIRY_REMINDER_6M', days: 180 },
 ];
 
+function shanghaiYmd(date) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
 // eventKey 时间窗口后缀：按日/周/月去重，利用 RobotNotificationEvent.eventKey 唯一性
-function timeWindowKey(frequency, now) {
-  const d = now || new Date();
+export function timeWindowKey(frequency, now) {
+  const ymd = shanghaiYmd(now || new Date());
+  const [year, month, day] = ymd.split('-').map(Number);
   if (frequency === 'weekly') {
-    // ISO week: YYYY-Www
-    const jan4 = new Date(d.getFullYear(), 0, 4);
-    const week = Math.ceil(((d - jan4) / 86400000 + jan4.getDay() + 1) / 7);
-    return `${d.getFullYear()}-W${String(week).padStart(2, '0')}`;
+    const localDate = new Date(Date.UTC(year, month - 1, day));
+    const dayNum = localDate.getUTCDay() || 7;
+    localDate.setUTCDate(localDate.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(localDate.getUTCFullYear(), 0, 1));
+    const week = Math.ceil((((localDate - yearStart) / 86400000) + 1) / 7);
+    return `${localDate.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
   }
   if (frequency === 'monthly') {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return `${year}-${String(month).padStart(2, '0')}`;
   }
   // daily (default)
-  return d.toISOString().slice(0, 10);
+  return ymd;
 }
 
 function dateOnly(d) {
@@ -112,21 +124,39 @@ export async function runExpiryReminderScan(prisma, logger = console) {
 /**
  * Calculate milliseconds until next scheduled run time (HH:MM, e.g. "08:00").
  */
-function msUntilNextRun(timeStr) {
-  const [hh, mm] = (timeStr || '08:00').split(':').map(Number);
-  const now = new Date();
+export function msUntilNextRun(timeStr, now = new Date()) {
+  const match = /^(\d{1,2}):(\d{1,2})$/.exec(String(timeStr || '08:00').trim());
+  const rawH = match ? Number(match[1]) : 8;
+  const rawM = match ? Number(match[2]) : 0;
+  const hh = Number.isInteger(rawH) && rawH >= 0 && rawH <= 23 ? rawH : 8;
+  const mm = Number.isInteger(rawM) && rawM >= 0 && rawM <= 59 ? rawM : 0;
   const next = new Date(now);
-  next.setHours(hh || 8, mm || 0, 0, 0);
+  next.setHours(hh, mm, 0, 0);
   if (next <= now) next.setDate(next.getDate() + 1);
   return next - now;
 }
 
+let activeReschedule = null;
+
+export async function rescheduleExpiryReminderScheduler() {
+  if (typeof activeReschedule === 'function') {
+    await activeReschedule();
+  }
+}
+
 export function startExpiryReminderScheduler(fastify) {
   let timer = null;
+  let closed = false;
 
   async function scheduleNext() {
+    if (closed) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     try {
-      const timeStr = await getSystemConfigValue(fastify.prisma, 'expiry_reminder_time') || '08:00';
+      const timeStr = (await getSystemConfigValue(fastify.prisma, 'expiry_reminder_time')) || '08:00';
+      if (closed) return;
       const delay = msUntilNextRun(timeStr);
       fastify.log.info({ nextRunIn: `${Math.round(delay / 60000)} min`, time: timeStr }, '[ExpiryScheduler] Next expiry reminder run scheduled');
       timer = setTimeout(async () => {
@@ -143,9 +173,15 @@ export function startExpiryReminderScheduler(fastify) {
     }
   }
 
+  activeReschedule = scheduleNext;
   scheduleNext();
 
   fastify.addHook('onClose', async () => {
-    if (timer) clearTimeout(timer);
+    closed = true;
+    if (activeReschedule === scheduleNext) activeReschedule = null;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
   });
 }

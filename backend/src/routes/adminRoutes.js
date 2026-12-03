@@ -227,19 +227,19 @@ import { getLegalDocsController, saveLegalDocsController } from "../controllers/
 import { getTokensController, registerTokenController, unregisterTokenController } from "../controllers/deviceTokenController.js";
 
 export default async function adminRoutes(fastify, options) {
-  fastify.get("/system-configs", getConfigsController);
-  fastify.put("/system-configs", updateConfigsController);
-  fastify.post("/system-configs/trigger-expiry-scan", { preHandler: [fastify.rateLimit(), verifySuperAdmin] }, async (request, reply) => {
-    const { runExpiryReminderScan } = await import('../services/inventoryExpiryScheduler.js');
-    const result = await runExpiryReminderScan(request.server.prisma, request.log);
-    return reply.send({ code: 0, data: result, message: '效期扫描已完成' });
-  });
-
   const storeStaffRoute = { config: { storeStaff: true } };
   fastify.addHook("preHandler", fastify.rateLimit());
   fastify.addHook("preHandler", verifyToken);
   fastify.addHook("preHandler", verifyAdmin);
   fastify.addHook("preHandler", verifyStoreStaffRoute);
+
+  fastify.get("/system-configs", { preHandler: verifySuperAdmin }, getConfigsController);
+  fastify.put("/system-configs", { preHandler: verifySuperAdmin }, updateConfigsController);
+  fastify.post("/system-configs/trigger-expiry-scan", { preHandler: [fastify.rateLimit(), verifySuperAdmin] }, async (request, reply) => {
+    const { runExpiryReminderScan } = await import('../services/inventoryExpiryScheduler.js');
+    const result = await runExpiryReminderScan(request.server.prisma, request.log);
+    return reply.send({ code: 0, data: result, message: '效期扫描已完成' });
+  });
 
   // Push notification device token registration
   fastify.get("/device-tokens", storeStaffRoute, getTokensController);

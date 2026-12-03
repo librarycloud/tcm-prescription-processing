@@ -3,8 +3,8 @@ import { defineStore } from 'pinia';
 import { login as loginApi } from '@/api/login';
 import { getProfile } from '@/api/user';
 import { getHomePath, isRegularUser as checkIsRegularUser } from '@/utils/permission';
-import { getStorage, removeStorage, setStorage } from '@/utils/storage';
-import { getToken, removeToken, setToken } from '@/utils/token';
+import { clearAppStorage, getStorage, setStorage } from '@/utils/storage';
+import { getToken, setToken } from '@/utils/token';
 
 const USER_KEY = 'user';
 
@@ -45,11 +45,14 @@ export const useUserStore = defineStore('user', () => {
     persist(authData);
   }
 
-  function logout() {
+  function clearAuth() {
     token.value = '';
     user.value = null;
-    removeToken();
-    removeStorage(USER_KEY);
+    clearAppStorage();
+  }
+
+  function logout() {
+    clearAuth();
   }
 
   return {
@@ -61,6 +64,7 @@ export const useUserStore = defineStore('user', () => {
     login,
     refreshProfile,
     updateAuth,
+    clearAuth,
     logout
   };
 });

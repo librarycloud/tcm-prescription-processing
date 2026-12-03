@@ -60,7 +60,7 @@
       </el-tab-pane>
 
       <el-tab-pane label="事件配置" name="events">
-        <div class="expiry-schedule-card">
+        <div v-if="userStore.isSuperAdmin" class="expiry-schedule-card">
           <div class="expiry-schedule-info">
             <span class="expiry-schedule-title">效期提醒调度配置</span>
             <span class="expiry-schedule-desc">系统定时扫描库存 &gt; 0 的临期批次（1/3/6个月）并触发提醒</span>
@@ -407,7 +407,20 @@ const eventPreview = computed(() => {
     itemSummary: '黄芪 5kg、党参 3kg',
     transferDate: '2026-07-24',
     expectedReturnDate: '2026-08-24',
-    remark: '门店补货'
+    remark: '门店补货',
+    productName: '黄芪（颗粒）',
+    productCode: 'HQ-001',
+    specification: '500g/袋',
+    manufacturer: '某某制药',
+    unit: '袋',
+    price: '45.00',
+    retailPrice: '45.00',
+    batchNo: '20260701',
+    inboundDate: '2026-07-05',
+    expiryDate: '2026-08-15',
+    daysLeft: '22',
+    quantity: '5',
+    locationName: 'A区-01'
   };
   return eventForm.templateContent.replace(
     /\{\{\s*([A-Za-z][A-Za-z0-9]*)\s*\}\}/g,
@@ -685,7 +698,11 @@ async function handleTriggerExpiryScan() {
 }
 
 onMounted(async () => {
-  await Promise.all([loadRobots(), loadStores(), fetchScheduleConfig()]);
+  await Promise.all([
+    loadRobots(),
+    loadStores(),
+    ...(userStore.isSuperAdmin ? [fetchScheduleConfig()] : [])
+  ]);
 });
 </script>
 

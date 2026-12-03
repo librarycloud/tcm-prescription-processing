@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { clearAppStorage } from '@/utils/storage';
 import { getToken } from '@/utils/token';
+import { useUserStore } from '@/stores/user';
 import router from '@/router';
 
 const service = axios.create({
@@ -48,13 +49,17 @@ service.interceptors.response.use(
       }
 
       if (!isRedirectingToLogin) {
-
         isRedirectingToLogin = true;
-        clearAppStorage();
+        try {
+          useUserStore().clearAuth();
+        } catch {
+          clearAppStorage();
+        }
         ElMessage.error('登录已过期，请重新登录');
         // 保留当前页面路径，重新登录后可跳回
         const currentPath = router.currentRoute?.value?.fullPath;
-        const redirect = currentPath && currentPath !== '/login' ? currentPath : undefined;
+        const redirect =
+          currentPath && !currentPath.startsWith('/login') ? currentPath : undefined;
         router.replace({ path: '/login', query: redirect ? { redirect } : undefined });
         setTimeout(() => {
           isRedirectingToLogin = false;

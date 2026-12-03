@@ -8,8 +8,8 @@ import {
   isStoreAdmin as checkIsStoreAdmin,
   isSuperAdmin as checkIsSuperAdmin
 } from '@/utils/permission';
-import { getStorage, removeStorage, setStorage } from '@/utils/storage';
-import { getToken, removeToken, setToken } from '@/utils/token';
+import { clearAppStorage, getStorage, setStorage } from '@/utils/storage';
+import { getToken, setToken } from '@/utils/token';
 
 const USER_KEY = 'user';
 
@@ -52,16 +52,17 @@ export const useUserStore = defineStore('user', () => {
     persist(authData);
   }
 
+  function clearAuth() {
+    token.value = '';
+    user.value = null;
+    clearAppStorage();
+  }
+
   async function logout() {
     try {
       if (token.value) await logoutApi();
     } catch { /* ignore */ }
-    token.value = '';
-    user.value = null;
-    removeToken();
-    removeStorage(USER_KEY);
-    localStorage.clear();
-    sessionStorage.clear();
+    clearAuth();
     window.location.reload();
   }
 
@@ -76,6 +77,7 @@ export const useUserStore = defineStore('user', () => {
     login,
     refreshProfile,
     updateAuth,
+    clearAuth,
     logout
   };
 });

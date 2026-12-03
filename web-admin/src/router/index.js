@@ -32,7 +32,7 @@ const routes = [
         path: 'system-config',
         name: 'SystemConfig',
         component: () => import('@/views/admin/SystemConfig.vue'),
-        meta: { title: '系统设置', icon: 'Setting', group: 'system' }
+        meta: { title: '系统设置', icon: 'Setting', group: 'system', allowedRoles: [0] }
       },
       {
         path: 'dashboard',
