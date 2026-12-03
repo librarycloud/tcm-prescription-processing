@@ -3,6 +3,7 @@ import { formatDate, formatPickupCode, maskPhone, pickupMethodText, statusText, 
 import { onAdminTabChange } from '../utils/admin-tabbar';
 import { getUser } from '../../../utils/auth';
 import { clearResponseCache } from '../../../utils/request';
+import { getGlobalStoreId } from '../../../utils/store-scope';
 
 function isPendingStatus(status) {
   return Number(status) === 0;
@@ -63,12 +64,21 @@ Page({
   async onShow() {
     const user = getUser();
     const isSuperAdmin = Number(user.role) === 0;
-    this.setData({ isSuperAdmin });
+    const savedStoreId = isSuperAdmin ? getGlobalStoreId() : '';
+    this.setData({ isSuperAdmin, ...(isSuperAdmin ? { storeId: savedStoreId } : {}) });
     if (isSuperAdmin && !this.data.stores.length) {
-      const data = await getStores({ page: 1, pageSize: 100 });
+      const data = await getStores({ page: 1, pageSize: 100, status: 1 });
       this.setData({ stores: [{ id: '', name: '全部门店' }, ...(data.list || [])] });
     }
     await this.load();
+  },
+
+  onStoreSync(e) {
+    const storeId = e.detail.storeId || '';
+    if (storeId !== String(this.data.storeId || '')) {
+      this.setData({ storeId, page: 1 });
+      this.load();
+    }
   },
 
   async onPullDownRefresh() {

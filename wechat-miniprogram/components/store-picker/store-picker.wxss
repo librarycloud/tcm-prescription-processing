@@ -2,6 +2,27 @@
   display: inline-block;
 }
 
+.store-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 10rpx 20rpx;
+  background: #edf3ff;
+  border: 1rpx solid rgba(0, 82, 217, 0.25);
+  border-radius: 999rpx;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.store-pill-text {
+  font-size: 25rpx;
+  font-weight: 600;
+  color: #0052d9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .filter-picker {
   display: inline-flex;
   align-items: center;

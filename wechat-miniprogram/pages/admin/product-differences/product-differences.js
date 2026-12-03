@@ -9,6 +9,8 @@ import {
 } from '../../../api/admin';
 import { getUser } from '../../../utils/auth';
 import { clearResponseCache } from '../../../utils/request';
+import { getGlobalStoreId, setGlobalStoreId } from '../../../utils/store-scope';
+import { safeScanCode } from '../utils/scanner';
 
 const REGISTER_TYPES = [
   { value: 'PRE_RECEIPT', label: '先到货未入库' },
@@ -54,10 +56,16 @@ function operationText(value) {
 }
 
 function decorateProduct(item) {
+  const preReceipt = Number(item.preReceiptQuantity || 0);
+  const preShipment = Number(item.preShipmentQuantity || 0);
   return {
     ...item,
     retailPriceText: Number(item.retailPrice || 0).toFixed(2),
-    signedDiff: signed(item.diffQuantity)
+    signedDiff: signed(item.diffQuantity),
+    preReceipt,
+    preShipment,
+    preReceiptText: numberText(preReceipt),
+    preShipmentText: numberText(preShipment)
   };
 }
 
@@ -111,6 +119,7 @@ Page({
     productOptions: [],
     registerForm: { storeId: null, operationType: 'PRE_RECEIPT', businessDate: today(), supplierName: '', borrowerName: '', remark: '', items: [] },
     writeOffVisible: false,
+    writeOffTitle: '库存差异销账',
     selectedProduct: {},
     writeOffForm: { storeId: null, productId: null, businessDate: today(), quantity: 1, systemDocumentNo: '', borrowerName: '', remark: '' },
     reverseVisible: false,
@@ -136,11 +145,27 @@ Page({
   async loadBase() {
     const user = getUser() || {};
     const isSuperAdmin = Number(user.role) === 0;
+    const savedStoreId = isSuperAdmin ? getGlobalStoreId() : '';
     this.setData({ user, isSuperAdmin });
     if (!this.data.stores.length && isSuperAdmin) {
       const data = await getStores({ page: 1, pageSize: 100, status: 1 });
       const stores = [{ id: '', name: '全部门店' }, ...(data?.list || [])];
-      this.setData({ stores });
+      const idx = Math.max(0, stores.findIndex((s) => String(s.id) === String(savedStoreId)));
+      this.setData({
+        stores,
+        storeIndex: idx,
+        storeName: stores[idx]?.name || '全部门店',
+        logStoreIndex: idx,
+        logStoreName: stores[idx]?.name || '全部门店'
+      });
+    } else if (isSuperAdmin && this.data.stores.length) {
+      const idx = Math.max(0, this.data.stores.findIndex((s) => String(s.id) === String(savedStoreId)));
+      this.setData({
+        storeIndex: idx,
+        storeName: this.data.stores[idx]?.name || '全部门店',
+        logStoreIndex: idx,
+        logStoreName: this.data.stores[idx]?.name || '全部门店'
+      });
     }
     await this.loadCurrent();
   },
@@ -171,15 +196,47 @@ Page({
   onKeywordChange(e) { this.setData({ keyword: e.detail.value || '' }); },
   searchCurrent() { this.setData({ page: 1 }); this.loadCurrent(); },
 
+  scanKeyword() {
+    safeScanCode({
+      scanType: ['barCode', 'qrCode'],
+      success: (res) => {
+        const keyword = String(res.result || '').trim();
+        this.setData({ keyword, page: 1 }, () => this.loadCurrent());
+      }
+    });
+  },
+
   onStoreChange(e) {
     const index = Number(e.detail.value);
-    this.setData({ storeIndex: index, storeName: selectedStore(this.data.stores, index)?.name || '全部门店', page: 1 });
+    const store = selectedStore(this.data.stores, index);
+    if (this.data.isSuperAdmin) {
+      setGlobalStoreId(store?.id || '');
+      clearResponseCache();
+    }
+    this.setData({
+      storeIndex: index,
+      storeName: store?.name || '全部门店',
+      logStoreIndex: index,
+      logStoreName: store?.name || '全部门店',
+      page: 1
+    });
     this.loadCurrent();
   },
 
   onLogStoreChange(e) {
     const index = Number(e.detail.value);
-    this.setData({ logStoreIndex: index, logStoreName: selectedStore(this.data.stores, index)?.name || '全部门店', logPage: 1 });
+    const store = selectedStore(this.data.stores, index);
+    if (this.data.isSuperAdmin) {
+      setGlobalStoreId(store?.id || '');
+      clearResponseCache();
+    }
+    this.setData({
+      logStoreIndex: index,
+      logStoreName: store?.name || '全部门店',
+      storeIndex: index,
+      storeName: store?.name || '全部门店',
+      logPage: 1
+    });
     this.loadLogs();
   },
 
@@ -236,7 +293,29 @@ Page({
     try { await registerProductDifference({ ...form, items: form.items.map((item) => ({ productId: item.productId, quantity: item.quantity, batchNote: item.batchNote })) }); wx.showToast({ title: '登记成功', icon: 'success' }); this.closeRegister(); await this.loadCurrent(); } finally { this.setData({ saving: false }); }
   },
 
-  openWriteOff(e) { const product = this.data.list[e.currentTarget.dataset.index]; this.setData({ selectedProduct: product, writeOffVisible: true, writeOffForm: { storeId: product.storeId, productId: product.id, businessDate: today(), quantity: Math.abs(Number(product.diffQuantity)), systemDocumentNo: '', borrowerName: '', remark: '' } }); },
+  openWriteOff(e) {
+    const product = this.data.list[Number(e.currentTarget.dataset.index)];
+    if (!product) return;
+    const type = e.currentTarget.dataset.type || '';
+    const isReceipt = type === 'WRITE_OFF_RECEIPT' || (!type && Number(product.diffQuantity) > 0);
+    const defaultQty = type === 'WRITE_OFF_RECEIPT'
+      ? product.preReceipt
+      : (type === 'WRITE_OFF_SHIPMENT' ? product.preShipment : Math.abs(Number(product.diffQuantity)));
+    this.setData({
+      selectedProduct: product,
+      writeOffVisible: true,
+      writeOffTitle: isReceipt ? '入库销账' : '销库销账',
+      writeOffForm: {
+        storeId: product.storeId,
+        productId: product.id,
+        businessDate: today(),
+        quantity: defaultQty || Math.abs(Number(product.diffQuantity)),
+        systemDocumentNo: '',
+        borrowerName: '',
+        remark: ''
+      }
+    });
+  },
   closeWriteOff() { this.setData({ writeOffVisible: false }); },
   onWriteOffDateChange(e) { this.setData({ 'writeOffForm.businessDate': e.detail.value }); },
   onWriteOffFieldChange(e) { this.setData({ [`writeOffForm.${e.currentTarget.dataset.field}`]: e.detail.value || '' }); },

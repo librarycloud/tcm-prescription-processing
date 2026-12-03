@@ -4,7 +4,7 @@
   range="{{stores}}"
   range-key="name"
   value="{{storeIndex}}"
-  disabled="{{disabled}}"
+  disabled="{{disabled || (stores.length <= 1 && !includeAll)}}"
   bindchange="onPickerChange"
 >
   <!-- variant: button -->
@@ -17,6 +17,13 @@
   >
     {{prefix}}{{storeName}}
   </t-button>
+
+  <!-- variant: pill (matches App global topbar pill) -->
+  <view wx:elif="{{variant === 'pill'}}" class="store-pill">
+    <t-icon name="shop" size="28rpx" color="#0052d9" />
+    <text class="store-pill-text">{{prefix}}{{storeName}}</text>
+    <t-icon wx:if="{{stores.length > 1}}" name="chevron-down" size="26rpx" color="#0052d9" />
+  </view>
 
   <!-- variant: filter -->
   <view wx:elif="{{variant === 'filter'}}" class="filter-picker">

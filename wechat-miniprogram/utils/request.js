@@ -1,5 +1,6 @@
 import { getBaseUrl } from './config';
 import { clearSession, getToken } from './auth';
+import { getDeviceInfo } from './wechat';
 
 const CACHE_PREFIX = 'api-cache:';
 const REFERENCE_CACHE_TTL = 24 * 60 * 60 * 1000;
@@ -39,6 +40,7 @@ export function getDomain(url) {
   if (route.startsWith('/admin/processing-plans')) return 'processing';
   if (route.startsWith('/admin/store-transfers')) return 'transfers';
   if (route.startsWith('/admin/herb-locations')) return 'herb-locations';
+  if (route.startsWith('/admin/e6/imports')) return 'e6-imports';
   if (route.startsWith('/admin/product-differences') || route.startsWith('/admin/e6-pharmacy') || route.startsWith('/admin/products')) return 'inventory';
   if (route.startsWith('/admin/yd-goods-check')) return 'goods-check';
   if (route.startsWith('/admin/stats')) return 'stats';
@@ -51,6 +53,7 @@ const WRITE_INVALIDATION_MAP = {
   processing: ['processing', 'packages', 'stats'],
   transfers: ['transfers', 'inventory', 'stats'],
   'herb-locations': ['herb-locations'],
+  'e6-imports': ['e6-imports', 'prescriptions', 'processing', 'stats'],
   inventory: ['inventory', 'stats'],
   'goods-check': ['goods-check', 'inventory', 'stats']
 };
@@ -264,6 +267,12 @@ export function request(options) {
   if (inflightKey && inflightRequests[inflightKey]) return inflightRequests[inflightKey];
   const requestCacheVersion = responseCacheVersion;
 
+  const deviceName = (() => {
+    const dev = getDeviceInfo();
+    const label = [dev.brand, dev.model].filter(Boolean).join(' ').trim();
+    return label ? `${label} (微信小程序)` : '微信小程序';
+  })();
+
   const pending = new Promise((resolve, reject) => {
     wx.request({
       url: `${getBaseUrl()}${options.url}`,
@@ -272,6 +281,7 @@ export function request(options) {
       data: options.data || {},
       header: {
         'content-type': 'application/json',
+        'x-device-name': deviceName,
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       },
       success(res) {

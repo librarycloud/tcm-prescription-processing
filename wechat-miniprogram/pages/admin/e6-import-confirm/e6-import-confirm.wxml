@@ -1,0 +1,104 @@
+<view class="page e6-confirm-page">
+  <view class="page-heading">
+    <view class="page-title">{{mergeIds.length > 1 ? '合并订单并生成处方' : '确认导入并生成加工计划'}}</view>
+    <view class="muted">{{mergeIds.length > 1 ? '已选择 ' + mergeIds.length + ' 个E6订单' : '核对信息后提交，生成处方和加工计划'}}</view>
+  </view>
+
+  <view class="app-card">
+    <t-input label="顾客姓名" value="{{customerName}}" data-field="customerName" placeholder="请输入顾客姓名" bind:change="onFieldChange" />
+    <t-input label="手机号" type="number" value="{{phone}}" data-field="phone" placeholder="请输入手机号" bind:change="onFieldChange" />
+    <view class="dose-row">
+      <view class="dose-col"><t-input label="总剂数 *" type="number" value="{{doseCount}}" data-field="doseCount" bind:change="onFieldChange" /></view>
+      <view class="dose-col"><t-input label="批次数" type="number" value="{{batchCount}}" data-field="batchCount" bind:change="onFieldChange" /></view>
+    </view>
+
+    <picker mode="selector" range="{{doctors}}" range-key="name" value="{{doctorIndex}}" bindchange="onDoctorChange">
+      <view class="picker-row">
+        <text>系统医生{{hasPrescription ? '' : ' *'}}</text>
+        <text class="picker-val">{{doctorName}} ▾</text>
+      </view>
+    </picker>
+
+    <picker mode="selector" range="{{processTypes}}" range-key="name" value="{{processTypeIndex}}" bindchange="onProcessTypeChange">
+      <view class="picker-row">
+        <text>默认加工方式 *</text>
+        <text class="picker-val">{{processTypeName}} ▾</text>
+      </view>
+    </picker>
+  </view>
+
+  <view class="app-card">
+    <view class="section-head">
+      <view>
+        <view class="card-sub-title">加工批次</view>
+        <view class="muted" style="font-size: 22rpx;">可逐批设置剂数、日期与加工方式</view>
+      </view>
+      <t-button size="small" variant="text" theme="primary" bind:tap="reallocate">自动分配</t-button>
+    </view>
+
+    <view wx:for="{{batches}}" wx:key="index" class="batch-box">
+      <view class="batch-header">
+        <text class="batch-title">第 {{index + 1}} 批</text>
+        <t-button wx:if="{{batches.length > 1}}" size="extra-small" theme="danger" variant="text" data-index="{{index}}" bind:tap="removeBatch">删除</t-button>
+      </view>
+      <t-input label="剂数" type="number" value="{{item.totalDose}}" data-index="{{index}}" bind:change="onBatchDoseChange" />
+
+      <view class="chip-row">
+        <view class="chip {{item.scheduleType === 1 ? 'active' : ''}}" data-index="{{index}}" data-schedule="1" bind:tap="onBatchScheduleChange">指定日期</view>
+        <view class="chip {{item.scheduleType === 2 ? 'active' : ''}}" data-index="{{index}}" data-schedule="2" bind:tap="onBatchScheduleChange">等待通知</view>
+      </view>
+
+      <picker wx:if="{{item.scheduleType === 1}}" mode="date" value="{{item.processDate}}" data-index="{{index}}" bindchange="onBatchDateChange">
+        <view class="picker-row">
+          <text>加工日期</text>
+          <text class="picker-val">{{item.processDate}} ▾</text>
+        </view>
+      </picker>
+
+      <view class="chip-row">
+        <text class="chip-label">加工</text>
+        <view
+          wx:for="{{processTypes}}"
+          wx:for-item="pt"
+          wx:key="id"
+          class="chip {{(item.processTypeId === pt.id || (item.processTypeId === 0 && processTypeId === pt.id)) ? 'active' : ''}}"
+          data-index="{{index}}"
+          data-typeid="{{pt.id}}"
+          bind:tap="onBatchTypeChange"
+        >{{pt.name}}</view>
+      </view>
+    </view>
+
+    <view class="allocated-row">
+      <text class="{{allocatedDose == doseCount ? 'ok-text' : 'err-text'}}">已分配 {{allocatedDose}} / {{doseCount}} 剂</text>
+      <t-button wx:if="{{batches.length < doseCount}}" size="small" variant="outline" bind:tap="addBatch">新增批次</t-button>
+    </view>
+  </view>
+
+  <view wx:if="{{isDecoction}}" class="app-card">
+    <view class="card-sub-title">代煎参数</view>
+    <view class="dose-row">
+      <view class="dose-col"><t-input label="每剂袋数 *" type="number" value="{{bagsPerDose}}" data-field="bagsPerDose" bind:change="onFieldChange" /></view>
+      <view class="dose-col"><t-input label="每袋毫升 *" type="number" value="{{volumeMl}}" data-field="volumeMl" bind:change="onFieldChange" /></view>
+    </view>
+  </view>
+
+  <view class="app-card">
+    <view class="card-sub-title">取货方式 *</view>
+    <view class="chip-row">
+      <view
+        wx:for="{{pickupMethods}}"
+        wx:key="value"
+        class="chip {{pickupMethod === item.value ? 'active' : ''}}"
+        data-value="{{item.value}}"
+        bind:tap="onPickupMethodTap"
+      >{{item.label}}</view>
+    </view>
+  </view>
+
+  <view class="submit-wrap">
+    <t-button theme="primary" block loading="{{saving || loading}}" bind:tap="submit">
+      {{mergeIds.length > 1 ? '确认合并并生成' : '确认导入并生成加工计划'}}
+    </t-button>
+  </view>
+</view>

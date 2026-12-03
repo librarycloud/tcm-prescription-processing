@@ -1,0 +1,68 @@
+<view class="page e6-detail-page">
+  <view class="page-heading">
+    <view class="page-title">订单详情</view>
+    <view class="muted">核对原始订单、处方和加工计划</view>
+  </view>
+
+  <t-loading wx:if="{{loading}}" text="正在加载订单详情" />
+
+  <block wx:elif="{{detail}}">
+    <view class="app-card">
+      <view class="detail-line"><text class="label">E6订单号</text><text class="val">{{detail.externalOrderNo || '-'}}</text></view>
+      <view class="detail-line"><text class="label">订单时间</text><text class="val">{{detail.sourceCreatedAtText}}</text></view>
+      <view class="detail-line"><text class="label">顾客</text><text class="val">{{detail.customerName || '-'}}</text></view>
+      <view class="detail-line"><text class="label">手机号</text><text class="val">{{detail.phoneMasked}}</text></view>
+      <view class="detail-line"><text class="label">操作员</text><text class="val">{{detail.operatorName}}</text></view>
+      <view class="detail-line"><text class="label">销售员</text><text class="val">{{detail.salespersonName}}</text></view>
+      <view wx:if="{{detail.showUnmappedHint}}" class="detail-line"><text class="label">用户映射</text><text class="val warn">未配置，请在门店 E6 配置中维护</text></view>
+      <view class="detail-line"><text class="label">剂数</text><text class="val">{{detail.doseCount || 0}}剂</text></view>
+      <view class="detail-line">
+        <text class="label">付款</text>
+        <t-tag size="small" theme="{{detail.isPaid ? 'success' : 'warning'}}" variant="light">{{detail.paidText}}</t-tag>
+      </view>
+      <view class="detail-line"><text class="label">总价</text><text class="val price">¥{{detail.totalPriceText}}</text></view>
+      <view class="detail-line"><text class="label">备注</text><text class="val">{{detail.remark || '-'}}</text></view>
+      <view wx:if="{{detail.errorMessage}}" class="detail-line"><text class="label">错误信息</text><text class="val warn">{{detail.errorMessage}}</text></view>
+    </view>
+
+    <view wx:if="{{detail.prescription}}" class="app-card">
+      <view class="card-sub-title">对应处方</view>
+      <view class="detail-line"><text class="label">处方号</text><text class="val">{{detail.prescription.prescriptionNo || '-'}}</text></view>
+      <view class="detail-line"><text class="label">状态</text><text class="val">{{detail.prescriptionStatusText}}</text></view>
+      <view wx:if="{{detail.prescription.id}}" class="card-btn">
+        <t-button size="small" theme="primary" bind:tap="goPrescription">查看对应处方</t-button>
+      </view>
+    </view>
+
+    <view wx:if="{{detail.processingPlan}}" class="app-card">
+      <view class="card-sub-title">加工计划</view>
+      <view class="detail-line"><text class="label">计划状态</text><text class="val">{{detail.planStatusText}}</text></view>
+      <view class="detail-line"><text class="label">加工剂数</text><text class="val">{{detail.processingPlan.totalDose || 0}}剂</text></view>
+      <view class="detail-line"><text class="label">加工备注</text><text class="val">{{detail.processingPlan.processRemark || '-'}}</text></view>
+    </view>
+
+    <view wx:if="{{items.length}}" class="app-card">
+      <view class="card-sub-title">E6处方明细（{{items.length}}项）</view>
+      <view class="item-table-head">
+        <text class="col-name">药材名称</text>
+        <text class="col-dose">剂数</text>
+        <text class="col-single">单剂量</text>
+        <text class="col-total">总量</text>
+      </view>
+      <view wx:for="{{items}}" wx:key="indexNo" class="item-table-row">
+        <text class="col-name">{{item.indexNo}}. {{item.name || '药材'}}</text>
+        <text class="col-dose">{{item.doseCount || '-'}}</text>
+        <text class="col-single">{{item.singleQtyText}}</text>
+        <text class="col-total strong">{{item.totalQtyText}}</text>
+      </view>
+    </view>
+
+    <view wx:if="{{detail.canConfirm}}" class="bottom-action">
+      <t-button theme="primary" block bind:tap="goConfirm">
+        {{detail.hasPrescription ? '重新生成加工计划' : '确认导入并生成加工计划'}}
+      </t-button>
+    </view>
+  </block>
+
+  <t-empty wx:else description="暂无订单详情" />
+</view>

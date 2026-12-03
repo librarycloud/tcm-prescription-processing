@@ -1,0 +1,99 @@
+.e6-detail-page {
+  padding-bottom: 100rpx;
+}
+
+.page-heading {
+  margin-bottom: 24rpx;
+}
+
+.page-title {
+  font-size: 36rpx;
+  font-weight: 700;
+  color: #1f2329;
+}
+
+.card-sub-title {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #1f2329;
+  margin-bottom: 16rpx;
+}
+
+.detail-line {
+  display: flex;
+  align-items: flex-start;
+  padding: 8rpx 0;
+  font-size: 26rpx;
+}
+
+.detail-line .label {
+  width: 150rpx;
+  flex-shrink: 0;
+  color: #86909c;
+}
+
+.detail-line .val {
+  flex: 1;
+  color: #1f2329;
+  word-break: break-all;
+}
+
+.detail-line .val.warn {
+  color: #d54941;
+}
+
+.detail-line .val.price {
+  color: #d54941;
+  font-weight: 700;
+}
+
+.card-btn {
+  margin-top: 16rpx;
+}
+
+.item-table-head,
+.item-table-row {
+  display: flex;
+  align-items: center;
+  padding: 12rpx 0;
+  border-bottom: 1rpx solid #f2f3f5;
+  font-size: 24rpx;
+}
+
+.item-table-head {
+  color: #86909c;
+  font-weight: 600;
+}
+
+.item-table-row {
+  color: #4e5969;
+}
+
+.col-name {
+  flex: 1.6;
+  padding-right: 8rpx;
+}
+
+.col-dose {
+  flex: 0.6;
+  text-align: right;
+}
+
+.col-single {
+  flex: 0.9;
+  text-align: right;
+}
+
+.col-total {
+  flex: 0.9;
+  text-align: right;
+}
+
+.col-total.strong {
+  color: #1f2329;
+  font-weight: 600;
+}
+
+.bottom-action {
+  margin-top: 24rpx;
+}

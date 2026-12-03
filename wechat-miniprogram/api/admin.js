@@ -404,7 +404,50 @@ export function updateProfile(data) {
   return request({ url: '/user/me', method: 'PUT', data });
 }
 
-
 export function getE6PharmacyLocations(params) {
-  return get('/admin/e6-pharmacy/locations', params);
+  return request({ url: '/admin/e6-pharmacy/locations', data: params });
+}
+
+export function getGoodsCheckDetail(id, params = {}) {
+  return request({ url: `/admin/yd-goods-check/${id}`, data: params });
+}
+
+export function updateGoodsCheckLocation(itemId, data) {
+  return request({ url: `/admin/yd-goods-check/items/${itemId}/location`, method: 'PUT', data });
+}
+
+export function finishGoodsCheck(id) {
+  return request({ url: `/admin/yd-goods-check/${id}/finish`, method: 'POST' });
+}
+
+export function deleteGoodsCheck(id) {
+  return request({ url: `/admin/yd-goods-check/${id}`, method: 'DELETE' });
+}
+
+export function swapHerbLocations(data) {
+  return request({ url: '/admin/herb-locations/swap', method: 'POST', data });
+}
+
+export function getE6Imports(params = {}) {
+  return request({ url: '/admin/e6/imports', data: params });
+}
+
+export function getE6ImportDetail(id) {
+  return request({ url: `/admin/e6/imports/${id}` });
+}
+
+export function confirmE6Import(id, data) {
+  return request({ url: `/admin/e6/imports/${id}/confirm`, method: 'POST', data });
+}
+
+export function mergeE6Imports(data) {
+  return request({ url: '/admin/e6/imports/merge', method: 'POST', data });
+}
+
+export function rejectE6Import(id, data) {
+  return request({ url: `/admin/e6/imports/${id}/reject`, method: 'POST', data });
+}
+
+export function revalidateE6Import(id) {
+  return request({ url: `/admin/e6/imports/${id}/revalidate`, method: 'POST' });
 }

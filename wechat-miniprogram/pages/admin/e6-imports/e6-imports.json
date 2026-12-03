@@ -1,0 +1,14 @@
+{
+  "navigationBarTitleText": "E6处方导入",
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "t-button": "tdesign-miniprogram/button/button",
+    "t-input": "tdesign-miniprogram/input/input",
+    "t-tag": "tdesign-miniprogram/tag/tag",
+    "t-icon": "tdesign-miniprogram/icon/icon",
+    "t-loading": "tdesign-miniprogram/loading/loading",
+    "t-empty": "tdesign-miniprogram/empty/empty",
+    "t-checkbox": "tdesign-miniprogram/checkbox/checkbox",
+    "store-picker": "../../../components/store-picker/store-picker"
+  }
+}

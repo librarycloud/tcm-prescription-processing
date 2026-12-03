@@ -1,0 +1,33 @@
+<view class="page about-page">
+  <view class="about-top">
+    <view class="app-card hero-card">
+      <view class="logo-box">
+        <t-icon name="assignment" size="64rpx" color="#0052d9" />
+      </view>
+      <view class="app-name">药房助手 管理端</view>
+      <view class="app-subtitle muted">中药处方加工与取药管理系统</view>
+      <view class="version-pill">v{{version}}（{{envLabel}}）</view>
+    </view>
+
+    <view class="app-card info-list">
+      <view class="info-row">
+        <text class="label">当前版本</text>
+        <text class="val">v{{version}}</text>
+      </view>
+      <view class="info-row">
+        <text class="label">运行环境</text>
+        <text class="val">{{platformLabel}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="about-footer">
+    <view class="policy-links">
+      <text class="policy-link" bind:tap="goPrivacy">《隐私政策》</text>
+      <text class="policy-dot">·</text>
+      <text class="policy-link" bind:tap="goService">《用户协议》</text>
+    </view>
+    <view class="icp-text" bind:tap="copyIcp">沪ICP备2026040883号-2A</view>
+    <view class="copyright-text">上海光影韵律科技有限公司 版权所有</view>
+  </view>
+</view>

@@ -3,13 +3,16 @@ import {
   addInitialGoodsCheckCount,
   createGoodsCheck,
   getGoodsCheckCandidates,
+  getGoodsCheckDetail,
   getGoodsChecks,
   getStores,
   getE6PharmacyLocations,
-  recountGoodsCheckItem
+  recountGoodsCheckItem,
+  updateGoodsCheckLocation
 } from '../../../api/admin';
 import { getUser } from '../../../utils/auth';
 import { clearResponseCache } from '../../../utils/request';
+import { getGlobalStoreId } from '../../../utils/store-scope';
 
 let candidateSearchTimer;
 let candidateRequestId = 0;
@@ -34,12 +37,116 @@ function decodePageParam(value) {
 }
 
 function numberText(value) {
+  if (value === null || value === undefined || value === '') return '-';
   const number = Number(value || 0);
   return Number.isInteger(number) ? String(number) : number.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
 }
 
 function dateText(value) {
   return value ? String(value).slice(0, 10) : '-';
+}
+
+function checkStatusMeta(status) {
+  const num = Number(status);
+  if (num === 2) return { text: '盘点完成', theme: 'success' };
+  if (num === 1) return { text: '盘点中', theme: 'primary' };
+  return { text: '待盘点', theme: 'warning' };
+}
+
+function decorateCheck(item) {
+  const summary = item.summary || {};
+  const total = Number(summary.total || 0);
+  const counted = Number(summary.counted || 0);
+  const adjustment = Number(summary.adjustment || 0);
+  const progressPercent = total > 0 ? Math.min(100, Math.round((counted / total) * 100)) : 0;
+  const meta = checkStatusMeta(item.status);
+  return {
+    ...item,
+    statusText: meta.text,
+    statusTheme: meta.theme,
+    totalCount: total,
+    countedCount: counted,
+    diffCount: adjustment,
+    progressPercent
+  };
+}
+
+function detailItemStatus(row) {
+  const reviewStatus = Number(row.reviewStatus || 0);
+  const status = Number(row.checkStatus || 0);
+  if (reviewStatus === 2) return { text: '复核未通过', theme: 'danger' };
+  if (reviewStatus === 0 && (status === 3 || status === 4)) return { text: '复盘待复核', theme: 'warning' };
+  if (reviewStatus === 0 && status !== 0) return { text: '待复核', theme: 'warning' };
+  if (row.needsAdjustment && status === 4) return { text: '需调整库存', theme: 'danger' };
+  if (status === 2) return { text: '待复盘', theme: 'warning' };
+  if (status === 5) return { text: '新增批号', theme: 'primary' };
+  if (status === 6) return { text: '已确认', theme: 'success' };
+  if (row.firstCountQty === null || row.firstCountQty === undefined) return { text: '未盘', theme: 'default' };
+  return { text: '已盘', theme: 'primary' };
+}
+
+function decorateDetailItem(row) {
+  const product = row.product || {};
+  const firstQty = row.firstCountQty === null || row.firstCountQty === undefined ? null : Number(row.firstCountQty);
+  const recountQty = row.recountQty === null || row.recountQty === undefined ? null : Number(row.recountQty);
+  const systemQty = recountQty === null
+    ? Number(row.systemQty ?? 0)
+    : Number(row.recountSystemQty ?? row.systemQty ?? 0);
+  const effectiveQty = recountQty === null ? firstQty : recountQty;
+  const diff = effectiveQty === null ? null : (row.difference !== undefined ? Number(row.difference) : effectiveQty - systemQty);
+
+  const canEditInitial = Boolean(row.canEditInitial);
+  const canEditRecount = Boolean(row.canEditRecount);
+  const itemId = Number(row.id || row.checkItemId || 0);
+  const canStartRecount = Boolean(row.needsRecount) && recountQty === null && itemId > 0;
+  const canEditLocation = itemId > 0 && Number(row.reviewStatus || 0) !== 1;
+
+  let actionLabel = '';
+  let actionMode = '';
+  if (canEditRecount) {
+    actionLabel = '修改复盘';
+    actionMode = 'recount';
+  } else if (firstQty === null) {
+    actionLabel = '录入初盘';
+    actionMode = 'initial';
+  } else if (canStartRecount) {
+    actionLabel = '录入复盘';
+    actionMode = 'recount';
+  } else if (canEditInitial) {
+    actionLabel = '修改初盘';
+    actionMode = 'initial';
+  } else if (canEditLocation) {
+    actionLabel = '修改货位';
+    actionMode = 'location';
+  }
+
+  const badge = detailItemStatus(row);
+  const systemLoc = [row.systemLocationCode, row.systemLocationName].filter(Boolean).join('-') || '未设置';
+  const countLoc = [row.countLocationCode, row.countLocationName].filter(Boolean).join('-');
+  const retailPrice = product.retailPrice ?? row.retailPrice;
+
+  return {
+    ...row,
+    checkItemId: itemId,
+    product,
+    retailPriceText: retailPrice === null || retailPrice === undefined || retailPrice === '' ? '' : Number(retailPrice).toFixed(2),
+    systemLoc,
+    countLoc,
+    systemQtyText: numberText(systemQty),
+    firstCountText: firstQty === null ? '-' : numberText(firstQty),
+    recountText: recountQty === null ? '-' : numberText(recountQty),
+    differenceText: diff === null ? '-' : numberText(diff),
+    statusText: badge.text,
+    statusTheme: badge.theme,
+    actionLabel,
+    actionMode,
+    canEditInitial,
+    canEditRecount,
+    canStartRecount,
+    canEditLocation,
+    productionDateText: dateText(row.productionDate),
+    expiryDateText: dateText(row.expiryDate)
+  };
 }
 
 function decorateInventory(row) {
@@ -50,14 +157,16 @@ function decorateInventory(row) {
     : Number(row.recountSystemQty ?? row.quantity ?? 0);
   const effectiveCountQty = recountQty === null ? firstCountQty : recountQty;
   const difference = effectiveCountQty === null ? null : effectiveCountQty - systemQty;
+  const canEditLocation = Boolean(row.checkItemId) && Number(row.reviewStatus || 0) !== 1;
   return {
     ...row,
+    canEditLocation,
     productionDateText: dateText(row.productionDate),
     expiryDateText: dateText(row.expiryDate),
     priceText: row.price === null || row.price === undefined ? '-' : Number(row.price).toFixed(2),
     firstCountText: firstCountQty === null ? '-' : numberText(firstCountQty),
     recountText: recountQty === null ? '-' : numberText(recountQty),
-    differenceText: difference === null ? '-' : numberText(difference),
+    differenceText: difference === null ? '-' : numberText(difference)
   };
 }
 
@@ -97,6 +206,7 @@ Page({
     selectedCheck: null,
     isSuperAdmin: false,
     isStoreStaff: false,
+    storeId: '',
     stores: [],
     locations: [],
     createStoreIndex: 0,
@@ -106,11 +216,19 @@ Page({
     checkName: '',
     creating: false,
     keyword: '',
+    detailStatusFilter: '',
+    detailPage: 1,
+    detailPages: 1,
+    detailTotal: 0,
+    detailLoading: false,
+    detailItems: [],
     candidateFilterOptions: [
-      { value: '', label: '条件筛选' },
-      { value: 'missing', label: '全部漏盘' },
+      { value: '', label: '全部条目' },
+      { value: 'counted', label: '已盘' },
+      { value: 'mine', label: '我的记录' },
+      { value: 'missing', label: '漏盘' },
       { value: 'recount', label: '待复盘' },
-      { value: 'mine', label: '盘点记录' }
+      { value: 'adjustment', label: '有差异' }
     ],
     candidateFilterIndex: 0,
     candidateFilter: '',
@@ -121,7 +239,19 @@ Page({
     selectedProduct: null,
     selectedInventories: [],
     countVisible: false,
-    countForm: { mode: 'initial', itemId: null, product: null, batchNo: '', locationCode: '', locationName: '', locationEditing: false, systemQty: '0', countQty: '', manualBatch: false },
+    countForm: {
+      mode: 'initial',
+      itemId: null,
+      product: null,
+      batchNo: '',
+      locationCode: '',
+      locationName: '',
+      origLocationCode: '',
+      systemQty: '0',
+      countQty: '',
+      editing: false,
+      manualBatch: false
+    },
     saving: false
   },
 
@@ -143,7 +273,11 @@ Page({
           (item) => Number(item.id) === Number(this.data.selectedCheck.id)
         );
         if (refreshedCheck) this.setData({ selectedCheck: refreshedCheck });
-        await this.searchCandidates(true, true);
+        if (this.data.keyword.trim() || this.data.selectedProduct) {
+          await this.searchCandidates(true, true);
+        } else {
+          await this.loadDetailItems(this.data.detailPage);
+        }
       }
     } finally {
       wx.stopPullDownRefresh();
@@ -167,7 +301,12 @@ Page({
     const user = getUser() || {};
     const isSuperAdmin = Number(user.role) === 0;
     const isStoreStaff = Number(user.role) === 3;
-    this.setData({ isSuperAdmin, isStoreStaff });
+    const savedStoreId = isSuperAdmin ? getGlobalStoreId() : '';
+    this.setData({
+      isSuperAdmin,
+      isStoreStaff,
+      ...(isSuperAdmin ? { storeId: savedStoreId } : {})
+    });
     if (isSuperAdmin && !this.data.stores.length) {
       const data = await getStores({ page: 1, pageSize: 100, status: 1 });
       this.setData({ stores: data?.list || [] });
@@ -186,14 +325,33 @@ Page({
         candidateFilter: filterIndex >= 0 ? this.data.initialCandidateFilter : ''
       });
       await this.searchCandidates(true, true);
+    } else if (this.data.selectedCheck && !this.data.selectedProduct && !this.data.keyword.trim()) {
+      await this.loadDetailItems(this.data.detailPage);
+    }
+  },
+
+  onStoreChange(e) {
+    this.setData({ storeId: e.detail.storeId || '' });
+    this.loadChecks();
+  },
+
+  onStoreSync(e) {
+    const storeId = e.detail.storeId || '';
+    if (storeId !== String(this.data.storeId || '')) {
+      this.setData({ storeId });
+      this.loadChecks();
     }
   },
 
   async loadChecks() {
     this.setData({ checksLoading: true });
     try {
-      const data = await getGoodsChecks({ page: 1, pageSize: 50 });
-      const checks = (data?.list || []).filter((item) => Number(item.status) !== 2);
+      const params = { page: 1, pageSize: 50 };
+      if (this.data.isSuperAdmin && this.data.storeId) params.storeId = this.data.storeId;
+      const data = await getGoodsChecks(params);
+      const checks = (data?.list || [])
+        .filter((item) => Number(item.status) !== 2)
+        .map(decorateCheck);
       this.setData({ checks });
     } finally {
       this.setData({ checksLoading: false });
@@ -215,20 +373,59 @@ Page({
     return new Promise((resolve) => this.setData({
       selectedCheck,
       keyword: '',
+      detailStatusFilter: '',
       candidateFilterIndex: 0,
       candidateFilter: '',
+      detailPage: 1,
+      detailItems: [],
       candidateSearched: false,
       candidates: [],
       candidateProducts: [],
       selectedProduct: null,
       selectedInventories: []
-    }, resolve));
+    }, async () => {
+      if (!this.data.initialProductId) {
+        await this.loadDetailItems(1);
+      }
+      resolve();
+    }));
+  },
+
+  async loadDetailItems(page = 1) {
+    if (!this.data.selectedCheck) return;
+    this.setData({ detailLoading: true });
+    try {
+      const data = await getGoodsCheckDetail(this.data.selectedCheck.id, {
+        page,
+        pageSize: 10,
+        status: this.data.detailStatusFilter || ''
+      });
+      const pagination = data?.pagination || {};
+      this.setData({
+        detailPage: page,
+        detailPages: Math.max(1, pagination.pages || 1),
+        detailTotal: pagination.total || 0,
+        detailItems: (data?.items || []).map(decorateDetailItem)
+      });
+    } finally {
+      this.setData({ detailLoading: false });
+    }
+  },
+
+  prevDetailPage() {
+    if (this.data.detailPage <= 1) return;
+    this.loadDetailItems(this.data.detailPage - 1);
+  },
+
+  nextDetailPage() {
+    if (this.data.detailPage >= this.data.detailPages) return;
+    this.loadDetailItems(this.data.detailPage + 1);
   },
 
   async loadLocations(storeId) {
     try {
       const data = await getE6PharmacyLocations({ storeId });
-      this.setData({ locations: (data || []).map(loc => ({ ...loc, displayLabel: `${loc.code}-${loc.name}` })) });
+      this.setData({ locations: (data || []).map((loc) => ({ ...loc, displayLabel: `${loc.code}-${loc.name}` })) });
     } catch (err) {
       console.error('Failed to load locations', err);
     }
@@ -239,12 +436,34 @@ Page({
       wx.navigateBack();
       return;
     }
-    this.setData({ selectedCheck: null, candidateFilterIndex: 0, candidateFilter: '', candidateSearched: false, candidates: [], candidateProducts: [], selectedProduct: null, selectedInventories: [] });
+    this.setData({
+      selectedCheck: null,
+      detailStatusFilter: '',
+      candidateFilterIndex: 0,
+      candidateFilter: '',
+      detailItems: [],
+      candidateSearched: false,
+      candidates: [],
+      candidateProducts: [],
+      selectedProduct: null,
+      selectedInventories: []
+    });
   },
 
   openCreate() {
     if (this.data.isStoreStaff) return;
-    this.setData({ createVisible: true, checkName: '', createStoreIndex: 0, createStoreId: null, createStoreName: '请选择门店' });
+    const stores = this.data.stores || [];
+    const globalId = this.data.storeId || getGlobalStoreId();
+    const matchedIdx = globalId ? stores.findIndex((s) => String(s.id) === String(globalId)) : -1;
+    const createStoreIndex = matchedIdx >= 0 ? matchedIdx : 0;
+    const selectedStore = stores[createStoreIndex] || null;
+    this.setData({
+      createVisible: true,
+      checkName: '',
+      createStoreIndex,
+      createStoreId: selectedStore?.id || null,
+      createStoreName: selectedStore?.name || '请选择门店'
+    });
   },
 
   closeCreate() {
@@ -284,8 +503,9 @@ Page({
     const keyword = e.detail.value || '';
     this.setData({ keyword }, () => {
       clearTimeout(candidateSearchTimer);
-      if (!keyword.trim() && !this.data.candidateFilter) {
-        this.searchCandidates();
+      if (!keyword.trim()) {
+        candidateRequestId += 1;
+        this.setData({ candidateSearched: false, candidates: [], candidateProducts: [], selectedProduct: null, selectedInventories: [] });
         return;
       }
       if (!canSearchKeyword(keyword)) {
@@ -297,50 +517,31 @@ Page({
     });
   },
 
-  onCandidateFilterChange(e) {
-    const candidateFilterIndex = Number(e.detail.value);
-    const candidateFilter = this.data.candidateFilterOptions[candidateFilterIndex]?.value || '';
+  onStatusChipTap(e) {
+    const value = e.currentTarget.dataset.value || '';
+    const idx = Math.max(0, this.data.candidateFilterOptions.findIndex((o) => o.value === value));
+    const nextFilter = this.data.detailStatusFilter === value && value !== '' ? '' : value;
     clearTimeout(candidateSearchTimer);
-    this.setData({ candidateFilterIndex, candidateFilter }, () => this.searchCandidates(false, true));
+    this.setData({
+      detailStatusFilter: nextFilter,
+      candidateFilterIndex: nextFilter ? idx : 0,
+      candidateFilter: ['missing', 'recount', 'mine'].includes(nextFilter) ? nextFilter : ''
+    }, () => {
+      if (this.data.keyword.trim()) {
+        this.searchCandidates(false, true);
+      } else {
+        this.loadDetailItems(1);
+      }
+    });
   },
 
-  async searchCandidates(preserveProduct = false, force = false, autoSelect = false) {
+  async searchCandidates(preserveProduct = false, force = false) {
     const keyword = this.data.keyword.trim();
     const filter = this.data.candidateFilter;
     if (!keyword) {
-      if (filter && this.data.selectedCheck) {
-        const productId = preserveProduct
-          ? (this.data.selectedProduct?.id || this.data.initialProductId)
-          : null;
-        const requestId = ++candidateRequestId;
-        this.setData({ candidateLoading: true, candidateSearched: true, candidates: [], candidateProducts: [], selectedProduct: null, selectedInventories: [] });
-        try {
-          const mineParams = filter === 'mine'
-            ? (this.data.isStoreStaff ? { myCounted: 1 } : { countedOnly: 1 })
-            : {};
-          const rawCandidates = await getGoodsCheckCandidates(this.data.selectedCheck.id, mineParams);
-          if (requestId !== candidateRequestId) return;
-          const candidates = filterCandidateRows(rawCandidates || [], filter);
-          const products = candidateProducts(candidates || []);
-          const selectedProduct = productId
-            ? products.find((item) => Number(item.id) === Number(productId)) || null
-            : null;
-          this.setData({
-            candidates,
-            candidateProducts: selectedProduct ? [] : products,
-            candidateSearched: true,
-            selectedProduct,
-            selectedInventories: selectedProduct
-              ? candidates.filter((item) => Number(item.productId) === Number(selectedProduct.id) && !item.manualBatch).map(decorateInventory)
-              : []
-          });
-        } finally {
-          if (requestId === candidateRequestId) this.setData({ candidateLoading: false });
-        }
-        return;
-      }
       candidateRequestId += 1;
       this.setData({ candidateSearched: false, candidates: [], candidateProducts: [], selectedProduct: null, selectedInventories: [] });
+      this.loadDetailItems(1);
       return;
     }
     if (!force && !canSearchKeyword(keyword)) {
@@ -361,11 +562,11 @@ Page({
       const candidates = filterCandidateRows(rawCandidates || [], filter);
       const products = candidateProducts(candidates || []);
       const exactMatches = products.filter((item) =>
-        String(item.productCode || '').trim() === keyword || String(item.barcode || '').trim() === keyword,
+        String(item.productCode || '').trim() === keyword || String(item.barcode || '').trim() === keyword
       );
       const selectedProduct = productId
         ? products.find((item) => Number(item.id) === Number(productId)) || null
-        : exactMatches.length === 1 ? exactMatches[0] : null;
+        : (exactMatches.length === 1 ? exactMatches[0] : null);
       const shouldShowInventories = Boolean(selectedProduct);
       this.setData({
         candidates: candidates || [],
@@ -387,9 +588,9 @@ Page({
 
   scan() {
     safeScanCode({
-      scanType: ['barCode'],
+      scanType: ['barCode', 'qrCode'],
       success: (res) => {
-        this.setData({ keyword: String(res.result || '').trim() }, () => this.searchCandidates(false, true, true));
+        this.setData({ keyword: String(res.result || '').trim() }, () => this.searchCandidates(false, true));
       }
     });
   },
@@ -407,33 +608,55 @@ Page({
     });
   },
 
+  openDetailCount(e) {
+    const row = this.data.detailItems[Number(e.currentTarget.dataset.index)];
+    if (!row || !row.actionMode) return;
+    this.openCountDialog(row, row.actionMode);
+  },
+
   openCount(e) {
     if (this.data.isStoreStaff && !this.data.selectedCheck) return;
     const row = this.data.selectedInventories[Number(e.currentTarget.dataset.index)];
     if (!row) return;
-    const status = Number(row.checkStatus || 0);
     const isEditingRecount = Boolean(row.canEditRecount);
     const isRecount = isEditingRecount || (row.needsRecount && row.checkItemId);
     const isEditingInitial = Boolean(row.canEditInitial) && !isEditingRecount;
-    if (row.counted && !isRecount && !isEditingInitial) return;
-    const systemQty = isRecount && row.recountSystemQty !== null && row.recountSystemQty !== undefined
+    if (row.counted && !isRecount && !isEditingInitial) {
+      if (row.checkItemId && Number(row.reviewStatus || 0) !== 1) {
+        this.openCountDialog(row, 'location');
+      }
+      return;
+    }
+    this.openCountDialog(row, isRecount ? 'recount' : 'initial');
+  },
+
+  openCountDialog(row, mode) {
+    const isEditingRecount = Boolean(row.canEditRecount);
+    const isEditingInitial = Boolean(row.canEditInitial) && !isEditingRecount;
+    const systemQty = mode === 'recount' && row.recountSystemQty !== null && row.recountSystemQty !== undefined
       ? row.recountSystemQty
-      : row.quantity;
-    const countQty = this.data.isStoreStaff
+      : (row.systemQty ?? row.quantity ?? 0);
+    const defaultQty = this.data.isStoreStaff
       ? ''
-      : numberText(isRecount && row.recountQty !== null && row.recountQty !== undefined ? row.recountQty : (isRecount ? row.firstCountQty : row.quantity));
+      : numberText(mode === 'recount' && row.recountQty !== null && row.recountQty !== undefined ? row.recountQty : (mode === 'recount' ? row.firstCountQty : (row.systemQty ?? row.quantity ?? 0)));
+    const countQty = (isEditingInitial || isEditingRecount)
+      ? numberText(mode === 'recount' ? row.recountQty : row.firstCountQty)
+      : defaultQty;
+    const locCode = row.countLocationCode || row.systemLocationCode || row.locationCode || '';
+    const locName = row.countLocationName || row.systemLocationName || row.locationName || '';
+
     this.setData({
       countVisible: true,
       countForm: {
-        mode: isRecount ? 'recount' : 'initial',
-        itemId: row.checkItemId || null,
+        mode,
+        itemId: row.checkItemId || row.id || null,
         product: row.product,
         batchNo: row.batchNo || '',
-        locationCode: row.countLocationCode || row.locationCode || '',
-        locationName: row.countLocationName || row.locationName || '',
-        locationEditing: false,
+        locationCode: locCode,
+        locationName: locName,
+        origLocationCode: locCode,
         systemQty: numberText(systemQty),
-        countQty: isEditingInitial || isEditingRecount ? numberText(isRecount ? row.recountQty : row.firstCountQty) : countQty,
+        countQty: countQty === '-' ? '' : countQty,
         editing: isEditingInitial || isEditingRecount,
         manualBatch: false
       }
@@ -443,7 +666,22 @@ Page({
   openManualCount() {
     const product = this.data.selectedProduct;
     if (!product) return;
-    this.setData({ countVisible: true, countForm: { mode: 'initial', itemId: null, product, batchNo: '', locationCode: '', locationName: '', locationEditing: false, systemQty: '0', countQty: '', editing: false, manualBatch: true } });
+    this.setData({
+      countVisible: true,
+      countForm: {
+        mode: 'initial',
+        itemId: null,
+        product,
+        batchNo: '',
+        locationCode: '',
+        locationName: '',
+        origLocationCode: '',
+        systemQty: '0',
+        countQty: '',
+        editing: false,
+        manualBatch: true
+      }
+    });
   },
 
   closeCount() {
@@ -453,7 +691,7 @@ Page({
   noop() {},
 
   onLocationChange(e) {
-    const loc = this.data.locations[e.detail.value];
+    const loc = this.data.locations[Number(e.detail.value)];
     if (loc) {
       this.setData({
         'countForm.locationCode': loc.code,
@@ -468,27 +706,68 @@ Page({
 
   async saveCount() {
     const form = this.data.countForm;
+    if (form.mode === 'location') {
+      if (!form.itemId) return;
+      this.setData({ saving: true });
+      try {
+        await updateGoodsCheckLocation(form.itemId, {
+          countLocationCode: form.locationCode || '',
+          countLocationName: form.locationName || ''
+        });
+        this.closeCount();
+        await this.refreshAfterCount();
+        wx.showToast({ title: '货位已保存', icon: 'success' });
+      } finally {
+        this.setData({ saving: false });
+      }
+      return;
+    }
+
     if (form.manualBatch && !form.batchNo.trim()) return wx.showToast({ title: '请输入批号', icon: 'none' });
-    if (form.countQty === '' || Number(form.countQty) < 0 || !Number.isFinite(Number(form.countQty))) return wx.showToast({ title: '请输入有效盘点数量', icon: 'none' });
+    if (form.countQty === '' || Number(form.countQty) < 0 || !Number.isFinite(Number(form.countQty))) {
+      return wx.showToast({ title: '请输入有效盘点数量', icon: 'none' });
+    }
     this.setData({ saving: true });
     try {
       if (form.mode === 'recount') {
-        await recountGoodsCheckItem(form.itemId, { recountQty: Number(form.countQty) });
+        await recountGoodsCheckItem(form.itemId, {
+          recountQty: Number(form.countQty),
+          ...(form.locationName ? { countLocationName: form.locationName } : {})
+        });
+        if (form.locationCode !== form.origLocationCode) {
+          await updateGoodsCheckLocation(form.itemId, {
+            countLocationCode: form.locationCode || '',
+            countLocationName: form.locationName || ''
+          });
+        }
       } else {
         await addInitialGoodsCheckCount(this.data.selectedCheck.id, {
           ...(form.editing ? { itemId: form.itemId } : {}),
           productId: form.product.id,
           batchNo: form.batchNo,
-          locationCode: form.locationCode || undefined,
+          ...(form.locationCode ? { countLocationCode: form.locationCode } : {}),
+          ...(form.locationName ? { countLocationName: form.locationName } : {}),
           firstCountQty: Number(form.countQty)
         });
       }
       this.closeCount();
-      await this.searchCandidates(true);
-      await this.loadChecks();
-      wx.showToast({ title: form.editing ? '盘点记录已修改' : (form.mode === 'recount' ? '复盘已保存' : '盘点已保存'), icon: 'success' });
+      await this.refreshAfterCount();
+      wx.showToast({
+        title: form.editing ? '盘点记录已修改' : (form.mode === 'recount' ? '复盘已保存' : '盘点已保存'),
+        icon: 'success'
+      });
     } finally {
       this.setData({ saving: false });
+    }
+  },
+
+  async refreshAfterCount() {
+    clearResponseCache();
+    await this.loadChecks();
+    if (this.data.keyword.trim() || this.data.selectedProduct) {
+      await this.searchCandidates(true, true);
+    } else {
+      await this.loadDetailItems(this.data.detailPage);
     }
   }
 });

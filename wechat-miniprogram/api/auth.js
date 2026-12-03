@@ -59,3 +59,30 @@ export function unbindWechat(password) {
     data: { password }
   });
 }
+
+export function logout() {
+  return request({
+    url: '/auth/logout',
+    method: 'POST'
+  });
+}
+
+export function getSessions() {
+  return request({
+    url: '/auth/sessions',
+    forceRefresh: true
+  });
+}
+
+export function revokeSession(jti) {
+  return request({
+    url: `/auth/sessions/${encodeURIComponent(jti)}`,
+    method: 'DELETE'
+  });
+}
+
+export function getLegalDocs() {
+  return request({
+    url: '/app/legal-docs'
+  });
+}

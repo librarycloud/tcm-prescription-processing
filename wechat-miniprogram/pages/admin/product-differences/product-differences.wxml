@@ -20,14 +20,24 @@
     </view>
     <view class="filters">
       <picker wx:if="{{isSuperAdmin}}" mode="selector" range="{{stores}}" range-key="name" value="{{storeIndex}}" bindchange="onStoreChange"><view class="filter-picker">{{storeName}}</view></picker>
-      <view class="search-box"><t-input borderless suffix="搜索" value="{{keyword}}" placeholder="商品编号、名称或规格" bind:change="onKeywordChange" bind:click="searchCurrent" bind:enter="searchCurrent" /></view>
+      <view class="search-box search-row"><t-icon class="search-scan-icon" name="scan" size="40rpx" color="#0052d9" bind:tap="scanKeyword" /><t-input class="search-input" borderless suffix="搜索" value="{{keyword}}" placeholder="商品编号、名称、条码或规格" bind:change="onKeywordChange" bind:click="searchCurrent" bind:enter="searchCurrent" /></view>
     </view>
 
     <view class="app-card difference-card" wx:for="{{list}}" wx:key="id">
       <view class="status-row"><view class="card-main"><view class="product-title">{{item.productCode}} · {{item.name}}</view><view class="muted">{{item.specification || '无规格'}} · {{item.unit}} · 零售价 ¥{{item.retailPriceText}}</view></view><t-tag theme="{{item.diffQuantity > 0 ? 'success' : 'danger'}}">{{item.diffQuantity > 0 ? '实货多' : '实货少'}}</t-tag></view>
       <view wx:if="{{isSuperAdmin}}" class="muted">门店：{{item.store.name}}</view>
-      <view class="difference-line">当前差异：<text class="{{item.diffQuantity > 0 ? 'diff-more' : 'diff-less'}}">{{item.signedDiff}} {{item.unit}}</text></view>
-      <view class="card-actions"><t-button size="small" theme="primary" data-index="{{index}}" bind:tap="openWriteOff">销账</t-button><t-button size="small" data-index="{{index}}" bind:tap="openProductLogs">流水</t-button></view>
+      <view wx:if="{{item.preReceipt > 0 || item.preShipment > 0}}" class="diff-split-grid">
+        <view wx:if="{{item.preReceipt > 0}}" class="diff-split-box">
+          <text class="diff-more">先到货：+{{item.preReceiptText}} {{item.unit}}</text>
+          <t-button size="extra-small" variant="text" theme="primary" data-index="{{index}}" data-type="WRITE_OFF_RECEIPT" bind:tap="openWriteOff">入库销账</t-button>
+        </view>
+        <view wx:if="{{item.preShipment > 0}}" class="diff-split-box">
+          <text class="diff-less">先出货：-{{item.preShipmentText}} {{item.unit}}</text>
+          <t-button size="extra-small" variant="text" theme="primary" data-index="{{index}}" data-type="WRITE_OFF_SHIPMENT" bind:tap="openWriteOff">销库销账</t-button>
+        </view>
+      </view>
+      <view wx:else class="difference-line">当前差异：<text class="{{item.diffQuantity > 0 ? 'diff-more' : 'diff-less'}}">{{item.signedDiff}} {{item.unit}}</text></view>
+      <view class="card-actions"><t-button wx:if="{{!item.preReceipt && !item.preShipment}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openWriteOff">销账</t-button><t-button size="small" data-index="{{index}}" bind:tap="openProductLogs">流水</t-button></view>
     </view>
     <t-empty wx:if="{{!loading && !list.length}}" description="暂无库存差异" />
     <t-loading wx:if="{{loading}}" text="加载中" />

@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "关于系统",
+  "usingComponents": {
+    "t-icon": "tdesign-miniprogram/icon/icon"
+  }
+}

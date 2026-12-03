@@ -1,0 +1,68 @@
+<view class="page e6-imports-page">
+  <view class="page-heading">
+    <view>
+      <view class="page-title">E6处方导入</view>
+      <view class="muted">核对E6订单，确认后生成处方与加工计划</view>
+    </view>
+    <store-picker wx:if="{{isSuperAdmin}}" value="{{storeId}}" variant="pill" bind:change="onStoreChange" bind:sync="onStoreSync" />
+  </view>
+
+  <view class="toolbar">
+    <view class="search-wrap">
+      <t-input borderless suffix="搜索" value="{{keyword}}" placeholder="订单号/顾客/电话/销售员号" bind:change="onKeywordChange" bind:click="search" bind:enter="search" />
+    </view>
+  </view>
+
+  <view class="quick-dates">
+    <view class="date-chip {{orderDate === todayDate ? 'active' : ''}}" bind:tap="selectToday">今日订单</view>
+    <view class="date-chip {{!orderDate ? 'active' : ''}}" bind:tap="selectAllDates">全部日期</view>
+    <picker mode="date" value="{{orderDate || todayDate}}" bindchange="onDateChange">
+      <view class="date-chip date-picker-chip">
+        <t-icon name="calendar" size="28rpx" color="#0052d9" />
+        <text>{{orderDate || '选择日期'}}</text>
+      </view>
+    </picker>
+    <picker mode="selector" range="{{statusOptions}}" range-key="label" value="{{statusIndex}}" bindchange="onStatusChange">
+      <view class="date-chip">{{statusOptions[statusIndex].label}} ▾</view>
+    </picker>
+  </view>
+
+  <view wx:if="{{!loading && list.length}}" class="count-row muted">共 {{total}} 条记录</view>
+
+  <view wx:for="{{list}}" wx:key="id" class="app-card import-card" data-id="{{item.id}}" bind:tap="goDetail">
+    <view class="status-row">
+      <view class="customer-head">
+        <view wx:if="{{!isStoreStaff && item.canReview}}" class="select-box" catch:tap="toggleSelect" data-id="{{item.id}}">
+          <t-icon name="{{item.selected ? 'check-rectangle-filled' : 'rectangle'}}" size="38rpx" color="{{item.selected ? '#0052d9' : '#c9cdd4'}}" />
+        </view>
+        <text class="customer-name">{{item.customerName || '未填写顾客'}}</text>
+      </view>
+      <view class="tag-group">
+        <t-tag size="small" theme="{{item.paidTheme}}" variant="light">{{item.paidText}}</t-tag>
+        <t-tag size="small" theme="{{item.statusTheme}}">{{item.statusText}}</t-tag>
+      </view>
+    </view>
+
+    <view class="info-line">{{item.phoneMasked || '-'}} · 单号：{{item.externalOrderNo}}</view>
+    <view class="info-line muted">{{item.sourceCreatedAtText}} · {{item.doseCount || 0}}剂 · ¥{{item.totalPriceText}}</view>
+    <view class="info-line muted">操作员：{{item.operatorName}} · 销售员：{{item.salespersonName}}</view>
+    <view wx:if="{{item.showUnmappedHint}}" class="warn-line">未配置用户映射，请在门店 E6 配置中维护</view>
+    <view wx:if="{{item.errorMessage}}" class="warn-line">{{item.errorMessage}}</view>
+
+    <view wx:if="{{!isStoreStaff && (item.canReview || item.canConfirm)}}" class="card-actions" catch:tap="noop">
+      <t-button wx:if="{{item.canReview}}" size="small" variant="outline" data-id="{{item.id}}" bind:tap="revalidate">重校验</t-button>
+      <t-button wx:if="{{item.canReview}}" size="small" theme="danger" variant="outline" data-id="{{item.id}}" bind:tap="reject">驳回</t-button>
+      <t-button wx:if="{{item.canConfirm}}" size="small" theme="primary" data-id="{{item.id}}" bind:tap="goConfirm">确认导入</t-button>
+    </view>
+  </view>
+
+  <t-loading wx:if="{{loading}}" text="正在加载E6导入记录" />
+  <t-loading wx:elif="{{loadingMore}}" text="加载更多..." />
+  <t-empty wx:elif="{{!list.length}}" description="暂无符合条件的E6处方导入记录" />
+
+  <view wx:if="{{!isStoreStaff && selectedIds.length >= 2}}" class="merge-bar">
+    <t-button theme="primary" block loading="{{actionLoading}}" bind:tap="goMergeConfirm">
+      合并选中订单并生成处方 ({{selectedIds.length}})
+    </t-button>
+  </view>
+</view>

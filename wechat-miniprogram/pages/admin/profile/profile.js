@@ -1,19 +1,9 @@
 import { getProfile, updateProfile } from '../../../api/admin';
-import { bindWechat, rebindWechat } from '../../../api/auth';
+import { bindWechat, logout as logoutApi, rebindWechat } from '../../../api/auth';
 import { clearSession, getToken, getUser, setSession } from '../../../utils/auth';
+import { clearResponseCache } from '../../../utils/request';
+import { invalidateRefData } from '../../../utils/reference';
 import { getWechatLoginCode } from '../../../utils/wechat';
-
-const DEFAULT_VERSION = '1.0.0';
-const UPLOAD_DATE = '2026-08-08';
-
-function getAppInfo() {
-  let version = DEFAULT_VERSION;
-  try {
-    const accountInfo = wx.getAccountInfoSync();
-    version = accountInfo?.miniProgram?.version || DEFAULT_VERSION;
-  } catch (error) {}
-  return { version, uploadDate: UPLOAD_DATE };
-}
 
 Page({
   data: {
@@ -211,17 +201,26 @@ Page({
     }
   },
 
-  showAbout() {
-    const { version, uploadDate } = getAppInfo();
-    wx.showModal({
-      title: '关于',
-      content: `版本号：${version}\n上传日期：${uploadDate}`,
-      showCancel: false,
-      confirmText: '知道了'
-    });
+  goSecurityPrivacy() {
+    wx.navigateTo({ url: '/pages/admin/security-privacy/security-privacy' });
   },
 
-  logout() {
+  clearLocalCache() {
+    clearResponseCache({ includeReference: true });
+    invalidateRefData();
+    wx.showToast({ title: '本地缓存已清除', icon: 'success' });
+  },
+
+  showAbout() {
+    wx.navigateTo({ url: '/pages/admin/about/about' });
+  },
+
+  async logout() {
+    try {
+      await logoutApi();
+    } catch (e) {
+      // ignore remote revoke error and clear local session regardless
+    }
     clearSession();
     wx.reLaunch({ url: '/pages/login/login' });
   }

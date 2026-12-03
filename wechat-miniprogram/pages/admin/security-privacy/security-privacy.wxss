@@ -1,0 +1,63 @@
+.security-page {
+  padding-bottom: 80rpx;
+}
+
+.section-label {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #86909c;
+  margin-bottom: 14rpx;
+}
+
+.session-list {
+  padding: 8rpx 24rpx;
+}
+
+.session-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16rpx;
+  padding: 22rpx 0;
+  border-bottom: 1rpx solid #f2f3f5;
+}
+
+.session-row:last-child {
+  border-bottom: 0;
+}
+
+.session-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.session-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  margin-bottom: 10rpx;
+}
+
+.session-name {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #1f2329;
+}
+
+.session-meta {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+  font-size: 24rpx;
+  line-height: 1.6;
+}
+
+.hint-text {
+  font-size: 24rpx;
+  line-height: 1.5;
+  padding: 12rpx 8rpx;
+}
+
+.revoke-all-wrap {
+  margin-top: 28rpx;
+}

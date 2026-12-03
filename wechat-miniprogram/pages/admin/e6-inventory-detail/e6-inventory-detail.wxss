@@ -9,8 +9,12 @@
 .inventory-card { margin-bottom: 16rpx; }
 .inventory-row { display: flex; justify-content: space-between; gap: 24rpx; margin-bottom: 12rpx; color: #4e5969; font-size: 28rpx; }
 .inventory-row text:last-child { min-width: 0; color: #1f2329; text-align: right; word-break: break-all; }
-.inventory-row.location-row { font-size: 32rpx; font-weight: 700; color: #1f2329; }
+.inventory-row.location-row { font-size: 32rpx; font-weight: 700; color: #1f2329; align-items: center; }
 .inventory-row.location-row text:last-child { color: #0052d9; }
+.location-pill { padding: 4rpx 14rpx; background: #edf3ff; border-radius: 8rpx; color: #0052d9 !important; font-weight: 700; }
+.batch-right { display: flex; align-items: center; gap: 10rpx; }
+.batch-no-text { color: #1f2329; font-weight: 600; }
+.strong-text { font-weight: 700; }
 .inventory-row.strong { font-size: 30rpx; font-weight: 600; }
 .inventory-dates { padding-top: 14rpx; border-top: 1rpx solid #eef0f5; line-height: 1.6; font-size: 24rpx; }
 .zero-stock-color { color: #e34d59 !important; }

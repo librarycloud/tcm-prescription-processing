@@ -9,6 +9,7 @@ import {
 import { onAdminTabChange } from '../utils/admin-tabbar';
 import { getUser } from '../../../utils/auth';
 import { clearResponseCache } from '../../../utils/request';
+import { getGlobalStoreId, setGlobalStoreId } from '../../../utils/store-scope';
 
 let pinyinConverter = null;
 try {
@@ -198,8 +199,11 @@ Page({
     this.setData({ user, isSuperAdmin });
     try {
       const stores = await getHerbLocationStores();
+      const globalStoreId = isSuperAdmin ? getGlobalStoreId() : '';
+      const preferredId = this.data.initialStoreId || globalStoreId;
+      const matched = preferredId && (stores || []).some((s) => Number(s.id) === Number(preferredId));
       const selectedStoreId = isSuperAdmin
-        ? (this.data.initialStoreId || stores?.[0]?.id)
+        ? (matched ? preferredId : stores?.[0]?.id)
         : user.storeId;
       const storeIndex = Math.max(0, (stores || []).findIndex((item) => Number(item.id) === Number(selectedStoreId)));
       this.setData({ stores: stores || [], storeIndex, storeId: selectedStoreId || '', storeName: stores?.[storeIndex]?.name || '' });
@@ -287,6 +291,10 @@ Page({
   onStoreChange(e) {
     const storeIndex = Number(e.detail.value);
     const store = this.data.stores[storeIndex];
+    if (this.data.isSuperAdmin && store?.id) {
+      setGlobalStoreId(store.id);
+      clearResponseCache();
+    }
     this.setData({ storeIndex, storeId: store?.id || '', storeName: store?.name || '' });
     this.load();
   },

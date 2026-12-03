@@ -3,6 +3,7 @@ import { getE6PharmacyProducts, getStores } from '../../../api/admin';
 import { onAdminTabChange } from '../utils/admin-tabbar';
 import { getUser } from '../../../utils/auth';
 import { clearResponseCache } from '../../../utils/request';
+import { getGlobalStoreId } from '../../../utils/store-scope';
 
 let searchTimer;
 let searchRequestId = 0;
@@ -182,15 +183,37 @@ Page({
   async onShow() {
     const user = getUser();
     const isSuperAdmin = Number(user?.role) === 0;
-    this.setData({ isSuperAdmin });
+    const savedStoreId = isSuperAdmin ? (this.data.initialStoreId || getGlobalStoreId()) : '';
+    const storeChanged = isSuperAdmin && savedStoreId !== String(this.data.storeId || '');
+    this.setData({
+      isSuperAdmin,
+      ...(isSuperAdmin ? { storeId: savedStoreId } : {})
+    });
     this.loadHistory();
     if (isSuperAdmin && !this.data.stores.length) {
-      const data = await getStores({ page: 1, pageSize: 100 });
+      const data = await getStores({ page: 1, pageSize: 100, status: 1 });
       const stores = [{ id: '', name: '全部门店' }, ...(data.list || [])];
-      const storeIndex = Math.max(0, stores.findIndex((item) => String(item.id || '') === this.data.initialStoreId));
+      const storeIndex = Math.max(0, stores.findIndex((item) => String(item.id || '') === String(savedStoreId)));
       this.setData({ stores, storeIndex, storeName: stores[storeIndex]?.name || '全部门店' });
     }
-    if (this.data.initialProductCode && !this.data.searched) await this.search(true, true);
+    if (this.data.initialProductCode && !this.data.searched) {
+      await this.search(true, true);
+    } else if (storeChanged && this.data.keyword.trim()) {
+      await this.search(true);
+    }
+  },
+
+  onStoreSync(e) {
+    const storeId = e.detail.storeId || '';
+    if (storeId !== String(this.data.storeId || '')) {
+      this.setData({ storeId, products: [], selectedProduct: null, searched: false });
+      if (this.data.keyword.trim()) this.search(true);
+    }
+  },
+
+  clearKeyword() {
+    searchRequestId += 1;
+    this.setData({ keyword: '', searched: false, products: [], selectedProduct: null });
   },
 
   onStoreChange(e) {

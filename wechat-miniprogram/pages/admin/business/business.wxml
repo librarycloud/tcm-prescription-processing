@@ -18,6 +18,19 @@
       </view>
     </view>
 
+    <view class="business-card business-card-e6-imports" data-url="/pages/admin/e6-imports/e6-imports" hover-class="business-card-active" bind:tap="openPage">
+      <view class="card-header">
+        <view class="icon-box icon-box-cyan">
+          <t-icon name="cloud-download" size="44rpx" color="#00838f" />
+        </view>
+        <t-icon name="chevron-right" size="32rpx" color="#c9cdd4" />
+      </view>
+      <view class="card-body">
+        <view class="business-title">E6处方导入</view>
+        <view class="business-desc">核对确认E6订单</view>
+      </view>
+    </view>
+
     <view wx:if="{{userRole !== 3}}" class="business-card business-card-transfers" data-url="/pages/admin/store-transfers/store-transfers" hover-class="business-card-active" bind:tap="openPage">
       <view class="card-header">
         <view class="icon-box icon-box-purple">

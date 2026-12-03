@@ -37,9 +37,14 @@
         "product-differences/product-differences",
         "e6-inventory/e6-inventory",
         "e6-inventory-detail/e6-inventory-detail",
+        "e6-imports/e6-imports",
+        "e6-import-detail/e6-import-detail",
+        "e6-import-confirm/e6-import-confirm",
         "business/business",
         "yd-goods-checks/yd-goods-checks",
-        "profile/profile"
+        "profile/profile",
+        "security-privacy/security-privacy",
+        "about/about"
       ]
     }
   ],

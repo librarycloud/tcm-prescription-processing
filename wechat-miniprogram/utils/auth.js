@@ -1,4 +1,5 @@
 import { invalidateRefData } from './reference';
+import { clearGlobalStoreId } from './store-scope';
 
 const CACHE_PREFIX = 'api-cache:';
 
@@ -28,6 +29,7 @@ export function getUser() {
 export function clearSession() {
   wx.removeStorageSync('token');
   wx.removeStorageSync('user');
+  clearGlobalStoreId();
   clearCachedResponses();
   invalidateRefData(); // 清除内存中的参考数据缓存
 }

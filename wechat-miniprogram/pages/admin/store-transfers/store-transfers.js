@@ -16,6 +16,7 @@ import {
 import { getUser } from '../../../utils/auth';
 import { clearResponseCache } from '../../../utils/request';
 import { copyToClipboard } from '../../../utils/wechat';
+import { getGlobalStoreId, setGlobalStoreId } from '../../../utils/store-scope';
 
 
 const TRANSFER_STATUS = Object.freeze({
@@ -88,9 +89,15 @@ function decorateDetail(detail) {
       quantityText: numberText(item.quantity),
       returnDateText: item.returnDate ? String(item.returnDate).slice(0, 10) : '-',
       statusText: Number(item.status) === TRANSFER_RETURN_STATUS.CONFIRMED ? '已确认' : '待确认',
+      statusTheme: Number(item.status) === TRANSFER_RETURN_STATUS.CONFIRMED ? 'success' : 'warning',
       canConfirm: Number(item.status) === TRANSFER_RETURN_STATUS.PENDING
     }))
   };
+}
+
+function filterStoreList(stores = [], excludeId) {
+  if (!excludeId && excludeId !== 0) return stores;
+  return stores.filter((s) => Number(s.id) !== Number(excludeId));
 }
 
 Page({
@@ -100,10 +107,14 @@ Page({
     isSuperAdmin: false,
     keyword: '',
     status: '',
+    overdueOnly: false,
     statusOptions: STATUS_OPTIONS,
     statusIndex: 0,
     stats: { borrowing: 0, partReturned: 0, pending: 0, overdue: 0 },
     stores: [],
+    filterStores: [],
+    fromStoreOptions: [],
+    toStoreOptions: [],
     storeIndex: 0,
     storeId: '',
     fromStoreIndex: 0,
@@ -147,11 +158,19 @@ Page({
   async onShow() {
     const user = getUser();
     const isSuperAdmin = Number(user.role) === 0;
-    this.setData({ user, isSuperAdmin });
+    const savedStoreId = isSuperAdmin ? getGlobalStoreId() : '';
+    this.setData({ user, isSuperAdmin, ...(isSuperAdmin ? { storeId: savedStoreId } : {}) });
     try {
       if (!this.data.stores.length) {
         const stores = await getTransferStores();
-        this.setData({ stores: stores || [] });
+        const filterStores = [{ id: '', name: '全部门店' }, ...(stores || [])];
+        const storeIndex = isSuperAdmin
+          ? Math.max(0, filterStores.findIndex((s) => String(s.id) === String(savedStoreId)))
+          : 0;
+        this.setData({ stores: stores || [], filterStores, storeIndex });
+      } else if (isSuperAdmin) {
+        const storeIndex = Math.max(0, this.data.filterStores.findIndex((s) => String(s.id) === String(savedStoreId)));
+        this.setData({ storeIndex });
       }
       await this.reload();
       if (this.data.initialTransferId && !this.data.detail) {
@@ -172,6 +191,7 @@ Page({
       const data = await getStoreTransfers({
         keyword: this.data.keyword.trim(),
         status: this.data.status,
+        ...(this.data.overdueOnly ? { overdueOnly: 1 } : {}),
         ...(this.data.isSuperAdmin && this.data.storeId ? { storeId: this.data.storeId } : {}),
         page: this.data.page,
         pageSize: this.data.pageSize
@@ -212,8 +232,18 @@ Page({
 
   onStoreChange(e) {
     const index = Number(e.detail.value);
-    const store = this.data.stores[index];
-    this.setData({ storeIndex: index, storeId: store?.id || '', page: 1 });
+    const store = this.data.filterStores[index];
+    const storeId = (store && store.id !== '' && store.id !== null && store.id !== undefined) ? store.id : '';
+    if (this.data.isSuperAdmin) {
+      setGlobalStoreId(storeId);
+      clearResponseCache();
+    }
+    this.setData({ storeIndex: index, storeId, page: 1 });
+    this.reload();
+  },
+
+  toggleOverdueOnly() {
+    this.setData({ overdueOnly: !this.data.overdueOnly, page: 1 });
     this.loadList();
   },
 
@@ -231,10 +261,17 @@ Page({
 
   openCreate() {
     const currentStoreId = Number(this.data.user.storeId) || '';
-    const currentStoreIndex = Math.max(0, this.data.stores.findIndex((item) => Number(item.id) === currentStoreId));
+    const currentStoreName = this.data.user?.store?.name || (currentStoreId ? this.storeNameById(currentStoreId) : '当前门店');
+    const fromStoreOptions = this.data.isSuperAdmin
+      ? this.data.stores
+      : filterStoreList(this.data.stores, currentStoreId);
+    const toStoreOptions = this.data.stores;
+    const toStoreIndex = Math.max(0, toStoreOptions.findIndex((item) => Number(item.id) === currentStoreId));
     this.setData({
       createVisible: true,
       formMode: 'create',
+      fromStoreOptions,
+      toStoreOptions,
       createForm: {
         fromStoreId: '',
         toStoreId: this.data.isSuperAdmin ? '' : currentStoreId,
@@ -244,9 +281,9 @@ Page({
         items: [emptyItem()]
       },
       fromStoreIndex: 0,
-      toStoreIndex: currentStoreIndex,
+      toStoreIndex,
       fromStoreName: '请选择',
-      toStoreName: this.data.isSuperAdmin ? '请选择' : this.storeNameById(currentStoreId)
+      toStoreName: this.data.isSuperAdmin ? '请选择' : currentStoreName
     });
   },
 
@@ -267,12 +304,19 @@ Page({
   openEdit() {
     const detail = this.data.detail;
     if (!detail?.permissions?.canUpdate) return;
-    const fromStoreIndex = Math.max(0, this.data.stores.findIndex((item) => Number(item.id) === Number(detail.fromStoreId)));
-    const toStoreIndex = Math.max(0, this.data.stores.findIndex((item) => Number(item.id) === Number(detail.toStoreId)));
+    const currentStoreId = Number(this.data.user.storeId) || '';
+    const fromStoreOptions = this.data.isSuperAdmin
+      ? filterStoreList(this.data.stores, detail.toStoreId)
+      : filterStoreList(this.data.stores, currentStoreId || detail.toStoreId);
+    const toStoreOptions = filterStoreList(this.data.stores, detail.fromStoreId);
+    const fromStoreIndex = Math.max(0, fromStoreOptions.findIndex((item) => Number(item.id) === Number(detail.fromStoreId)));
+    const toStoreIndex = Math.max(0, toStoreOptions.findIndex((item) => Number(item.id) === Number(detail.toStoreId)));
     this.setData({
       createVisible: true,
       detailVisible: false,
       formMode: 'edit',
+      fromStoreOptions,
+      toStoreOptions,
       fromStoreIndex,
       toStoreIndex,
       fromStoreName: this.storeNameById(detail.fromStoreId),
@@ -303,11 +347,22 @@ Page({
   onCreateStoreChange(e) {
     const field = e.currentTarget.dataset.field;
     const index = Number(e.detail.value);
-    const store = this.data.stores[index];
+    const isFrom = field === 'fromStoreId';
+    const list = isFrom ? this.data.fromStoreOptions : this.data.toStoreOptions;
+    const store = list[index];
+    const nextFromId = isFrom ? (store?.id ?? '') : this.data.createForm.fromStoreId;
+    const nextToId = isFrom ? this.data.createForm.toStoreId : (store?.id ?? '');
+    const currentStoreId = Number(this.data.user.storeId) || '';
+    const nextFromOptions = this.data.isSuperAdmin
+      ? filterStoreList(this.data.stores, nextToId)
+      : filterStoreList(this.data.stores, currentStoreId);
+    const nextToOptions = filterStoreList(this.data.stores, nextFromId);
     this.setData({
-      [`createForm.${field}`]: store?.id || '',
-      [`${field === 'fromStoreId' ? 'fromStoreIndex' : 'toStoreIndex'}`]: index,
-      [`${field === 'fromStoreId' ? 'fromStoreName' : 'toStoreName'}`]: store?.name || '请选择'
+      [`createForm.${field}`]: store?.id ?? '',
+      fromStoreOptions: nextFromOptions,
+      toStoreOptions: nextToOptions,
+      [`${isFrom ? 'fromStoreIndex' : 'toStoreIndex'}`]: index,
+      [`${isFrom ? 'fromStoreName' : 'toStoreName'}`]: store?.name || '请选择'
     });
   },
 
@@ -331,7 +386,8 @@ Page({
 
   async saveCreate() {
     const form = this.data.createForm;
-    if (!form.fromStoreId || !form.toStoreId) return wx.showToast({ title: '请选择调出和调入门店', icon: 'none' });
+    const isMissingStore = (val) => val === '' || val === null || val === undefined;
+    if (isMissingStore(form.fromStoreId) || isMissingStore(form.toStoreId)) return wx.showToast({ title: '请选择调出和调入门店', icon: 'none' });
     if (Number(form.fromStoreId) === Number(form.toStoreId)) return wx.showToast({ title: '两个门店不能相同', icon: 'none' });
     if (form.expectedReturnDate < form.transferDate) return wx.showToast({ title: '预计归还日期不能早于调拨日期', icon: 'none' });
     if (form.items.some((item) => !item.itemName.trim() || !item.unit.trim() || Number(item.quantity) <= 0)) {

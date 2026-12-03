@@ -15,6 +15,7 @@ import { formatDate, formatPickupCode, pickupMethodText, statusText, statusTheme
 import { onAdminTabChange } from '../utils/admin-tabbar';
 import { getUser } from '../../../utils/auth';
 import { clearResponseCache } from '../../../utils/request';
+import { getGlobalStoreId, setGlobalStoreId } from '../../../utils/store-scope';
 
 const PLAN_STATUS = {
   0: { text: '待加工', theme: 'default' },
@@ -118,6 +119,27 @@ Page({
   },
 
   async onShow() {
+    if (this.data.isSuperAdmin) {
+      const savedStoreId = getGlobalStoreId();
+      if (!this.data.stores.length) {
+        const data = await getStores({ page: 1, pageSize: 100, status: 1 });
+        const stores = [{ id: '', name: '全部门店' }, ...(data.list || [])];
+        const storeIndex = Math.max(0, stores.findIndex((s) => String(s.id) === String(savedStoreId)));
+        this.setData({
+          stores,
+          storeIndex,
+          storeId: stores[storeIndex]?.id || '',
+          storeName: stores[storeIndex]?.name || '全部门店'
+        });
+      } else {
+        const storeIndex = Math.max(0, this.data.stores.findIndex((s) => String(s.id) === String(savedStoreId)));
+        this.setData({
+          storeIndex,
+          storeId: this.data.stores[storeIndex]?.id || '',
+          storeName: this.data.stores[storeIndex]?.name || '全部门店'
+        });
+      }
+    }
     await this.reloadAll();
   },
 
@@ -333,6 +355,10 @@ Page({
   onStoreChange(e) {
     const storeIndex = Number(e.detail.value);
     const store = this.data.stores[storeIndex];
+    if (this.data.isSuperAdmin) {
+      setGlobalStoreId(store?.id || '');
+      clearResponseCache();
+    }
     this.setData({
       storeIndex,
       storeId: store.id,

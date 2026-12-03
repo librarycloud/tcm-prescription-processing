@@ -1,0 +1,108 @@
+.about-page {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 100vh;
+  padding-bottom: calc(40rpx + env(safe-area-inset-bottom));
+}
+
+.hero-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 44rpx 28rpx;
+  text-align: center;
+}
+
+.logo-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 120rpx;
+  height: 120rpx;
+  border-radius: 28rpx;
+  background: #edf3ff;
+  margin-bottom: 20rpx;
+}
+
+.app-name {
+  font-size: 36rpx;
+  font-weight: 700;
+  color: #1f2329;
+}
+
+.app-subtitle {
+  margin-top: 8rpx;
+  font-size: 25rpx;
+}
+
+.version-pill {
+  margin-top: 18rpx;
+  padding: 6rpx 20rpx;
+  background: #edf3ff;
+  color: #0052d9;
+  border-radius: 999rpx;
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.info-list {
+  padding: 8rpx 24rpx;
+}
+
+.info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 22rpx 0;
+  border-bottom: 1rpx solid #f2f3f5;
+  font-size: 27rpx;
+}
+
+.info-row:last-child {
+  border-bottom: 0;
+}
+
+.info-row .label {
+  color: #86909c;
+}
+
+.info-row .val {
+  color: #1f2329;
+  font-weight: 500;
+}
+
+.about-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8rpx;
+  padding-top: 40rpx;
+  text-align: center;
+}
+
+.policy-links {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+  font-size: 25rpx;
+}
+
+.policy-link {
+  color: #0052d9;
+  font-weight: 500;
+}
+
+.policy-dot {
+  color: #86909c;
+}
+
+.icp-text {
+  font-size: 23rpx;
+  color: #86909c;
+}
+
+.copyright-text {
+  font-size: 22rpx;
+  color: #a6adb8;
+}

@@ -1,5 +1,6 @@
 import { getE6PharmacyProducts } from '../../../api/admin';
 import { getUser } from '../../../utils/auth';
+import { formatDate } from '../../../utils/format';
 
 function numberText(value) {
   const number = Number(value || 0);
@@ -10,18 +11,41 @@ function dateText(value) {
   return value ? String(value).slice(0, 10) : '-';
 }
 
+function expiryMeta(value) {
+  const raw = String(value || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { expiringSoon: false, expired: false };
+  const exp = new Date(`${raw}T00:00:00`);
+  if (Number.isNaN(exp.getTime())) return { expiringSoon: false, expired: false };
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (exp < today) return { expiringSoon: true, expired: true };
+  const threshold = new Date(today.getFullYear(), today.getMonth() + 6, today.getDate());
+  return { expiringSoon: exp < threshold, expired: false };
+}
+
 function decorateProduct(product) {
   return {
     ...product,
     totalQuantityText: numberText(product.totalQuantity),
     retailPriceText: Number(product.retailPrice || 0).toFixed(2),
-    inventories: (product.inventories || []).map((item) => ({
-      ...item,
-      quantityText: numberText(item.quantity),
-      productionDateText: dateText(item.productionDate),
-      expiryDateText: dateText(item.expiryDate),
-      inboundDateText: dateText(item.inboundDate)
-    }))
+    inventories: (product.inventories || []).map((item) => {
+      const exp = expiryMeta(item.expiryDate || item.expirationDate || item.expireDate);
+      const locCode = item.locationCode || '';
+      const locName = item.locationName || '';
+      const locationText = locCode && locName ? `${locCode}-${locName}` : (locCode || locName || '未分配');
+      return {
+        ...item,
+        locationText,
+        hasLocation: Boolean(locCode || locName),
+        quantityText: numberText(item.quantity),
+        productionDateText: dateText(item.productionDate),
+        expiryDateText: dateText(item.expiryDate || item.expirationDate || item.expireDate),
+        inboundDateText: dateText(item.inboundDate || item.receivedAt),
+        updatedAtText: item.updatedAt ? formatDate(item.updatedAt) : '',
+        expiringSoon: exp.expiringSoon,
+        expired: exp.expired
+      };
+    })
   };
 }
 

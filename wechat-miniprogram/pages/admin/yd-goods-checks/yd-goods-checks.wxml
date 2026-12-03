@@ -1,28 +1,185 @@
 <view class="page yd-check-page">
   <view wx:if="{{!selectedCheck}}">
-    <view class="page-heading"><view><view class="page-title">药店商品盘点</view><view class="muted">选择盘点单后，按商品和库存批号完成盘点</view></view><t-button wx:if="{{!isStoreStaff}}" size="small" theme="primary" bind:tap="openCreate">新建盘点</t-button></view>
+    <view class="page-heading">
+      <view>
+        <view class="page-title">药店商品盘点</view>
+        <view class="muted">商品盘点计划与差异录入</view>
+      </view>
+      <view class="heading-actions">
+        <store-picker wx:if="{{isSuperAdmin}}" variant="pill" value="{{storeId}}" bind:change="onStoreChange" bind:sync="onStoreSync" />
+        <t-button wx:if="{{!isStoreStaff}}" size="small" theme="primary" bind:tap="openCreate">新建盘点</t-button>
+      </view>
+    </view>
+
     <view wx:for="{{checks}}" wx:key="id" class="app-card check-card" data-index="{{index}}" bind:tap="selectCheck">
+      <view class="check-top-row">
+        <view class="check-no">{{item.checkNo || ('#' + item.id)}}</view>
+        <t-tag size="small" theme="{{item.statusTheme}}" variant="light">{{item.statusText}}</t-tag>
+      </view>
       <view class="check-title">{{item.checkName}}</view>
-      <view class="muted">{{item.store.name || '-'}}　{{item.summary.counted || 0}} / {{item.summary.total || 0}} 条已盘</view>
+      <view class="muted" wx:if="{{item.store && item.store.name}}">门店：{{item.store.name}}</view>
+      <view class="check-metrics">
+        <view class="check-metric"><text class="muted">总条目</text><text class="val">{{item.totalCount}}</text></view>
+        <view class="check-metric"><text class="muted">已盘点</text><text class="val primary">{{item.countedCount}}</text></view>
+        <view class="check-metric"><text class="muted">有差异</text><text class="val {{item.diffCount > 0 ? 'danger' : ''}}">{{item.diffCount}}</text></view>
+      </view>
+      <view class="progress-track">
+        <view class="progress-fill" style="width: {{item.progressPercent}}%;"></view>
+      </view>
     </view>
     <t-loading wx:if="{{checksLoading}}" text="加载中" />
     <t-empty wx:if="{{!checksLoading && !checks.length}}" description="暂无进行中的盘点单" />
   </view>
 
   <view wx:else>
-    <view class="page-heading"><view><view class="page-title">{{selectedCheck.checkName}}</view><view class="muted">{{selectedCheck.store.name || '-'}}</view></view><view class="heading-actions"><t-button class="switch-check-button" size="small" variant="outline" bind:tap="backToChecks">切换盘点单</t-button><picker mode="selector" range="{{candidateFilterOptions}}" range-key="label" value="{{candidateFilterIndex}}" bindchange="onCandidateFilterChange"><view class="filter-picker heading-filter"><text>{{candidateFilterOptions[candidateFilterIndex].label}}</text><t-icon name="chevron-down" size="28rpx" color="#0052d9" /></view></picker></view></view>
-    <view class="search-panel"><view class="search-row"><t-icon class="search-scan-icon" name="scan" size="44rpx" color="#0052d9" bind:tap="scan" /><t-input class="search-input" borderless suffix="查询商品" value="{{keyword}}" placeholder="名称、编码或条码" bind:change="onKeywordChange" bind:click="search" bind:enter="search" /></view></view>
+    <view class="page-heading">
+      <view>
+        <view class="page-title">{{selectedCheck.checkName}}</view>
+        <view class="muted">{{selectedCheck.checkNo || ''}} · {{selectedCheck.store.name || '-'}}</view>
+      </view>
+      <view class="heading-actions">
+        <t-button class="switch-check-button" size="small" variant="outline" bind:tap="backToChecks">切换盘点单</t-button>
+      </view>
+    </view>
 
-    <view wx:if="{{candidateProducts.length}}" class="product-results"><view class="section-title">{{candidateFilter ? candidateFilterOptions[candidateFilterIndex].label : '匹配商品'}}</view><view wx:for="{{candidateProducts}}" wx:key="id" class="app-card product-option" data-index="{{index}}" bind:tap="selectProduct"><view class="product-title-row"><view class="product-title">{{item.productCode}} · {{item.name}}</view><text class="product-price">¥{{item.retailPriceText}}</text></view><view class="muted">单位：{{item.unit || '-'}}　规格：{{item.specification || '-'}}</view><view class="muted">生产厂商：{{item.manufacturer || '-'}}　条码：{{item.barcode || '无条码'}}　{{item.inventoryCount}} 个库存批次</view></view></view>
-    <t-empty wx:if="{{!selectedProduct && candidateSearched && !candidateLoading && !candidateProducts.length}}" description="{{candidateFilter ? '暂无符合条件的记录' : '请输入搜索内容后查询'}}" />
+    <view class="status-chips">
+      <view
+        wx:for="{{candidateFilterOptions}}"
+        wx:key="value"
+        class="status-chip {{detailStatusFilter === item.value ? 'active' : ''}}"
+        data-value="{{item.value}}"
+        bind:tap="onStatusChipTap"
+      >{{item.label}}</view>
+    </view>
 
-    <view wx:if="{{selectedProduct}}"><view class="section-title">商品信息</view><view class="app-card selected-product-card"><view class="product-title-row"><view class="product-title">{{selectedProduct.name}}</view><text class="product-price">¥{{selectedProduct.retailPriceText}}</text></view><view class="muted">编码：{{selectedProduct.productCode || '-'}}　条码：{{selectedProduct.barcode || '-'}}</view><view class="muted">规格：{{selectedProduct.specification || '-'}}　单位：{{selectedProduct.unit || '-'}}</view><view class="muted">生产厂商：{{selectedProduct.manufacturer || '-'}}</view><view wx:if="{{!isStoreStaff}}" class="inventory-total">总库存 <text>{{selectedProduct.totalQuantityText}}</text> {{selectedProduct.unit || ''}}　共 {{selectedProduct.batchCount}} 个库存批次</view></view><view class="section-title inventory-heading"><text>库存信息</text><t-button size="small" variant="text" theme="primary" bind:tap="openManualCount">新增批号</t-button></view>
-      <view wx:for="{{selectedInventories}}" wx:key="id" class="app-card inventory-card"><view class="inventory-row"><text>批号</text><text>{{item.batchNo || '-'}}</text></view><view class="inventory-row"><text>系统货位</text><text>{{item.locationCode ? item.locationCode + '-' : ''}}{{item.locationName || '-'}}</text></view><view class="inventory-row"><text>盘点货位</text><text>{{item.countLocationName ? (item.countLocationCode ? item.countLocationCode + '-' : '') + item.countLocationName : '-'}}</text></view><view wx:if="{{!isStoreStaff}}" class="inventory-row strong"><text>系统数量</text><text>{{item.quantity}} {{selectedProduct.unit || ''}}</text></view><view class="inventory-metrics"><view class="inventory-metric"><text>初盘</text><text>{{item.firstCountText}} {{item.firstCountText == '-' ? '' : selectedProduct.unit}}</text></view><view class="inventory-metric"><text>复盘</text><text>{{item.recountText}} {{item.recountText == '-' ? '' : selectedProduct.unit}}</text></view><view class="inventory-metric"><text>差异</text><text class="{{item.differenceText == '-' || item.differenceText == '0' ? '' : 'difference-value'}}">{{item.differenceText}}</text></view></view><view class="inventory-row"><text>生产日期</text><text>{{item.productionDateText}}</text></view><view class="inventory-row"><text>有效期</text><text>{{item.expiryDateText}}</text></view><view class="inventory-action"><text class="{{item.needsRecount || item.recountQty !== null ? '' : 'muted'}}">{{item.needsRecount ? '待复盘' : (item.counted ? (item.recountQty !== null && item.recountQty !== undefined ? '复盘待复核' : (item.reviewStatus == 2 ? '复核未通过' : '待复核')) : '待盘点')}}</text><t-button wx:if="{{item.canEditRecount}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">修改复盘</t-button><t-button wx:elif="{{item.needsRecount && item.checkItemId}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">复盘</t-button><t-button wx:elif="{{item.canEditInitial}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">修改初盘</t-button><t-button wx:elif="{{!item.counted}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">盘点</t-button></view></view>
-      <t-empty wx:if="{{!selectedInventories.length}}" description="该商品暂无库存批次" />
+    <view class="search-panel">
+      <view class="search-row">
+        <t-icon class="search-scan-icon" name="scan" size="44rpx" color="#0052d9" bind:tap="scan" />
+        <t-input class="search-input" borderless suffix="查询商品" value="{{keyword}}" placeholder="名称、编码或条码" bind:change="onKeywordChange" bind:click="search" bind:enter="search" />
+      </view>
+    </view>
+
+    <!-- Search Candidates Mode -->
+    <block wx:if="{{keyword || selectedProduct}}">
+      <view wx:if="{{candidateProducts.length}}" class="product-results">
+        <view class="section-title">匹配商品</view>
+        <view wx:for="{{candidateProducts}}" wx:key="id" class="app-card product-option" data-index="{{index}}" bind:tap="selectProduct">
+          <view class="product-title-row">
+            <view class="product-title">{{item.productCode}} · {{item.name}}</view>
+            <text class="product-price">¥{{item.retailPriceText}}</text>
+          </view>
+          <view class="muted">单位：{{item.unit || '-'}}　规格：{{item.specification || '-'}}</view>
+          <view class="muted">生产厂商：{{item.manufacturer || '-'}}　条码：{{item.barcode || '无条码'}}　{{item.inventoryCount}} 个库存批次</view>
+        </view>
+      </view>
+      <t-loading wx:if="{{candidateLoading}}" text="正在搜索商品..." />
+      <t-empty wx:elif="{{!selectedProduct && candidateSearched && !candidateLoading && !candidateProducts.length}}" description="未找到匹配商品" />
+
+      <view wx:if="{{selectedProduct}}">
+        <view class="section-title">商品信息</view>
+        <view class="app-card selected-product-card">
+          <view class="product-title-row">
+            <view class="product-title">{{selectedProduct.name}}</view>
+            <text class="product-price">¥{{selectedProduct.retailPriceText}}</text>
+          </view>
+          <view class="muted">编码：{{selectedProduct.productCode || '-'}}　条码：{{selectedProduct.barcode || '-'}}</view>
+          <view class="muted">规格：{{selectedProduct.specification || '-'}}　单位：{{selectedProduct.unit || '-'}}</view>
+          <view class="muted">生产厂商：{{selectedProduct.manufacturer || '-'}}</view>
+          <view wx:if="{{!isStoreStaff}}" class="inventory-total">总库存 <text>{{selectedProduct.totalQuantityText}}</text> {{selectedProduct.unit || ''}}　共 {{selectedProduct.batchCount}} 个库存批次</view>
+        </view>
+        <view class="section-title inventory-heading">
+          <text>库存信息</text>
+          <t-button size="small" variant="text" theme="primary" bind:tap="openManualCount">新增批号</t-button>
+        </view>
+        <view wx:for="{{selectedInventories}}" wx:key="id" class="app-card inventory-card">
+          <view class="inventory-row"><text>批号</text><text>{{item.batchNo || '-'}}</text></view>
+          <view class="inventory-row"><text>系统货位</text><text>{{item.locationCode ? item.locationCode + '-' : ''}}{{item.locationName || '-'}}</text></view>
+          <view class="inventory-row"><text>盘点货位</text><text>{{item.countLocationName ? (item.countLocationCode ? item.countLocationCode + '-' : '') + item.countLocationName : '-'}}</text></view>
+          <view wx:if="{{!isStoreStaff}}" class="inventory-row strong"><text>系统数量</text><text>{{item.quantity}} {{selectedProduct.unit || ''}}</text></view>
+          <view class="inventory-metrics">
+            <view class="inventory-metric"><text>初盘</text><text>{{item.firstCountText}} {{item.firstCountText == '-' ? '' : selectedProduct.unit}}</text></view>
+            <view class="inventory-metric"><text>复盘</text><text>{{item.recountText}} {{item.recountText == '-' ? '' : selectedProduct.unit}}</text></view>
+            <view class="inventory-metric"><text>差异</text><text class="{{item.differenceText == '-' || item.differenceText == '0' ? '' : 'difference-value'}}">{{item.differenceText}}</text></view>
+          </view>
+          <view class="inventory-row"><text>生产日期</text><text>{{item.productionDateText}}</text></view>
+          <view class="inventory-row"><text>有效期</text><text>{{item.expiryDateText}}</text></view>
+          <view class="inventory-action">
+            <text class="{{item.needsRecount || item.recountQty !== null ? '' : 'muted'}}">{{item.needsRecount ? '待复盘' : (item.counted ? (item.recountQty !== null && item.recountQty !== undefined ? '复盘待复核' : (item.reviewStatus == 2 ? '复核未通过' : (item.reviewStatus == 1 ? '已复核' : '待复核'))) : '待盘点')}}</text>
+            <t-button wx:if="{{item.canEditRecount}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">修改复盘</t-button>
+            <t-button wx:elif="{{item.needsRecount && item.checkItemId}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">复盘</t-button>
+            <t-button wx:elif="{{item.canEditInitial}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">修改初盘</t-button>
+            <t-button wx:elif="{{!item.counted}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">盘点</t-button>
+            <t-button wx:elif="{{item.canEditLocation}}" size="small" variant="outline" data-index="{{index}}" bind:tap="openCount">修改货位</t-button>
+          </view>
+        </view>
+        <t-empty wx:if="{{!selectedInventories.length}}" description="该商品暂无库存批次" />
+      </view>
+    </block>
+
+    <!-- Paginated Detail Items Mode -->
+    <block wx:else>
+      <view class="section-title">盘点条目明细（共 {{detailTotal}} 条）</view>
+      <t-loading wx:if="{{detailLoading}}" text="加载盘点明细中..." />
+      <block wx:elif="{{detailItems.length}}">
+        <view wx:for="{{detailItems}}" wx:key="index" class="app-card inventory-card">
+          <view class="product-title-row">
+            <view class="product-title">{{item.product.productCode}} · {{item.product.name}}</view>
+            <text wx:if="{{item.retailPriceText}}" class="product-price">¥{{item.retailPriceText}}</text>
+          </view>
+          <view class="muted item-meta">规格：{{item.product.specification || '-'}} · 单位：{{item.product.unit || '-'}}</view>
+          <view class="muted item-meta">批号：{{item.batchNo || '-'}} · 系统货位：{{item.systemLoc}}</view>
+          <view wx:if="{{item.countLoc}}" class="muted item-meta">盘点货位：<text class="loc-highlight">{{item.countLoc}}</text></view>
+          <view class="inventory-metrics">
+            <view wx:if="{{!isStoreStaff}}" class="inventory-metric"><text>系统库存</text><text>{{item.systemQtyText}}</text></view>
+            <view class="inventory-metric"><text>初盘</text><text>{{item.firstCountText}}</text></view>
+            <view class="inventory-metric"><text>复盘</text><text>{{item.recountText}}</text></view>
+          </view>
+          <view class="inventory-action">
+            <t-tag size="small" theme="{{item.statusTheme}}" variant="light">{{item.statusText}}</t-tag>
+            <t-button wx:if="{{item.actionLabel}}" size="small" theme="{{item.actionMode === 'location' ? 'default' : 'primary'}}" variant="{{item.actionMode === 'location' ? 'outline' : 'base'}}" data-index="{{index}}" bind:tap="openDetailCount">{{item.actionLabel}}</t-button>
+          </view>
+        </view>
+        <view class="pager">
+          <t-button size="small" theme="light" disabled="{{detailPage <= 1}}" bind:tap="prevDetailPage">上一页</t-button>
+          <text class="muted">{{detailPage}} / {{detailPages}}</text>
+          <t-button size="small" disabled="{{detailPage >= detailPages}}" bind:tap="nextDetailPage">下一页</t-button>
+        </view>
+      </block>
+      <t-empty wx:else description="暂无符合条件的盘点条目" />
+    </block>
+  </view>
+
+  <view wx:if="{{createVisible}}" class="overlay" catch:tap="closeCreate">
+    <view class="modal-card" catch:tap="noop">
+      <view class="modal-title">新建盘点</view>
+      <picker wx:if="{{isSuperAdmin}}" mode="selector" range="{{stores}}" range-key="name" value="{{createStoreIndex}}" bindchange="onCreateStoreChange">
+        <view class="store-picker">门店：{{createStoreName}}</view>
+      </picker>
+      <t-input label="盘点名称" value="{{checkName}}" placeholder="如：月度库存盘点" bind:change="onCheckNameChange" />
+      <view class="modal-actions">
+        <t-button bind:tap="closeCreate">取消</t-button>
+        <t-button theme="primary" loading="{{creating}}" bind:tap="createCheck">创建</t-button>
+      </view>
     </view>
   </view>
 
-  <view wx:if="{{createVisible}}" class="overlay" catch:tap="closeCreate"><view class="modal-card" catch:tap="noop"><view class="modal-title">新建盘点</view><picker wx:if="{{isSuperAdmin}}" mode="selector" range="{{stores}}" range-key="name" value="{{createStoreIndex}}" bindchange="onCreateStoreChange"><view class="store-picker">门店：{{createStoreName}}</view></picker><t-input label="盘点名称" value="{{checkName}}" placeholder="如：月度库存盘点" bind:change="onCheckNameChange" /><view class="modal-actions"><t-button bind:tap="closeCreate">取消</t-button><t-button theme="primary" loading="{{creating}}" bind:tap="createCheck">创建</t-button></view></view></view>
-
-  <view wx:if="{{countVisible}}" class="overlay" catch:tap="closeCount"><view class="modal-card" catch:tap="noop"><view class="modal-title">{{countForm.mode === 'recount' ? '复盘' : '初盘'}}记录</view><view class="confirm-row"><text>商品</text><text>{{countForm.product.productCode}} · {{countForm.product.name}}</text></view><t-input wx:if="{{countForm.manualBatch}}" label="批号" value="{{countForm.batchNo}}" placeholder="输入新增批号" data-field="batchNo" bind:change="onCountFieldChange" /><view wx:else class="confirm-row"><text>批号</text><text>{{countForm.batchNo || '-'}}</text></view><view wx:if="{{!isStoreStaff}}" class="confirm-row"><text>{{countForm.mode === 'recount' ? '复盘系统数量' : '系统数量'}}</text><text>{{countForm.systemQty}}</text></view><picker wx:if="{{countForm.mode === 'initial'}}" mode="selector" range="{{locations}}" range-key="displayLabel" bindchange="onLocationChange"><t-input label="盘点货位" value="{{countForm.locationCode ? countForm.locationCode + '-' + countForm.locationName : '默认使用系统货位'}}" readonly placeholder="默认使用系统货位"><t-icon slot="suffix-icon" name="chevron-down" size="40rpx" color="#0052d9" /></t-input></picker><t-input label="{{countForm.mode === 'recount' ? '复盘数量' : '初盘数量'}}" type="number" value="{{countForm.countQty}}" placeholder="输入实际盘点数量" data-field="countQty" bind:change="onCountFieldChange" /><view class="modal-actions"><t-button bind:tap="closeCount">取消</t-button><t-button theme="primary" loading="{{saving}}" bind:tap="saveCount">确认保存</t-button></view></view></view>
+  <view wx:if="{{countVisible}}" class="overlay" catch:tap="closeCount">
+    <view class="modal-card" catch:tap="noop">
+      <view class="modal-title">{{countForm.mode === 'location' ? '修改盘点货位' : (countForm.mode === 'recount' ? '复盘记录' : '初盘记录')}}</view>
+      <view class="confirm-row"><text>商品</text><text>{{countForm.product.productCode}} · {{countForm.product.name}}</text></view>
+      <t-input wx:if="{{countForm.manualBatch}}" label="批号" value="{{countForm.batchNo}}" placeholder="输入新增批号" data-field="batchNo" bind:change="onCountFieldChange" />
+      <view wx:else class="confirm-row"><text>批号</text><text>{{countForm.batchNo || '-'}}</text></view>
+      <view wx:if="{{!isStoreStaff && countForm.mode !== 'location'}}" class="confirm-row"><text>{{countForm.mode === 'recount' ? '复盘系统数量' : '系统数量'}}</text><text>{{countForm.systemQty}}</text></view>
+      <picker mode="selector" range="{{locations}}" range-key="displayLabel" bindchange="onLocationChange">
+        <t-input label="盘点货位" value="{{countForm.locationCode ? countForm.locationCode + (countForm.locationName ? '-' + countForm.locationName : '') : (countForm.locationName || '默认使用系统货位')}}" readonly placeholder="点击选择盘点货位">
+          <t-icon slot="suffix-icon" name="chevron-down" size="40rpx" color="#0052d9" />
+        </t-input>
+      </picker>
+      <t-input wx:if="{{countForm.mode !== 'location'}}" label="{{countForm.mode === 'recount' ? '复盘数量' : '初盘数量'}}" type="number" value="{{countForm.countQty}}" placeholder="输入实际盘点数量" data-field="countQty" bind:change="onCountFieldChange" />
+      <view class="modal-actions">
+        <t-button bind:tap="closeCount">取消</t-button>
+        <t-button theme="primary" loading="{{saving}}" bind:tap="saveCount">{{countForm.mode === 'location' ? '保存货位' : '确认保存'}}</t-button>
+      </view>
+    </view>
+  </view>
 </view>

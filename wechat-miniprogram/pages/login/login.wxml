@@ -8,7 +8,7 @@
   <view class="app-card">
     <t-input label="账号" value="{{adminIdentifier}}" placeholder="请输入手机号或用户名" bind:change="onAdminPhoneChange" />
     <t-input label="密码" value="{{adminPassword}}" placeholder="请输入密码" type="password" bind:change="onAdminPasswordChange" />
-    
+
     <view class="login-action">
       <t-button theme="primary" block loading="{{loading}}" bind:tap="submitAdmin">账号密码登录</t-button>
     </view>
@@ -35,5 +35,10 @@
       <text>和</text>
       <text class="link" catchtap="goPrivacy">《隐私政策》</text>
     </view>
+  </view>
+
+  <view class="login-footer">
+    <view class="icp-line" bind:tap="copyIcp">沪ICP备2026040883号-2A</view>
+    <view class="copyright-line">上海光影韵律科技有限公司 版权所有</view>
   </view>
 </view>

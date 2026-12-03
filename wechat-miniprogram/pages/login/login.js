@@ -1,6 +1,6 @@
 import { login, wechatLogin, bindWechat } from '../../api/auth';
 import { getToken, getUser, redirectByRole, setSession } from '../../utils/auth';
-import { getWechatLoginCode } from '../../utils/wechat';
+import { copyToClipboard, getWechatLoginCode } from '../../utils/wechat';
 
 Page({
   data: {
@@ -44,6 +44,10 @@ Page({
 
   goPrivacy() {
     wx.navigateTo({ url: '/pages/agreement/privacy/privacy' });
+  },
+
+  copyIcp() {
+    copyToClipboard('沪ICP备2026040883号-2A', 'ICP备案号');
   },
 
   ensureProtocol() {

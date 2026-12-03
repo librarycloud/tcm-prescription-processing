@@ -214,10 +214,39 @@
   line-height: 1;
 }
 
+.settings-card {
+  padding: 6rpx 24rpx;
+  margin-top: 24rpx;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 24rpx 0;
+  border-bottom: 1rpx solid #eef0f5;
+  font-size: 28rpx;
+  color: #1f2329;
+}
+
+.setting-row:last-child {
+  border-bottom: 0;
+}
+
+.setting-row-active {
+  opacity: 0.65;
+}
+
+.setting-left {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+}
+
 .about {
   margin-top: 32rpx;
 }
 
 .logout {
-  margin-top: 16rpx;
+  margin-top: 24rpx;
 }

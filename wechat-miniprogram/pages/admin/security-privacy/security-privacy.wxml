@@ -1,0 +1,46 @@
+<view class="page security-page">
+  <view class="section-label">登录设备管理</view>
+
+  <t-loading wx:if="{{loading && !sessions.length}}" text="加载登录设备中..." />
+
+  <view wx:if="{{sessions.length}}" class="app-card session-list">
+    <view wx:for="{{sessions}}" wx:key="jti" class="session-row">
+      <view class="session-main">
+        <view class="session-title-row">
+          <text class="session-name">{{item.deviceTitle}}</text>
+          <t-tag wx:if="{{item.isCurrent}}" size="small" theme="success" variant="light">当前设备</t-tag>
+        </view>
+        <view class="session-meta muted">
+          <t-icon name="internet" size="26rpx" color="#86909c" />
+          <text>{{item.ipText}}（{{item.locationText}}）</text>
+        </view>
+        <view class="session-meta muted">
+          <t-icon name="time" size="26rpx" color="#86909c" />
+          <text>活跃于 {{item.lastActiveText}}</text>
+        </view>
+      </view>
+      <t-button
+        wx:if="{{!item.isCurrent}}"
+        size="small"
+        theme="danger"
+        variant="light"
+        loading="{{revokingJti === item.jti}}"
+        data-jti="{{item.jti}}"
+        data-name="{{item.deviceTitle}}"
+        bind:tap="revokeOne"
+      >退出</t-button>
+    </view>
+  </view>
+
+  <t-empty wx:elif="{{!loading}}" description="暂无活跃设备记录" />
+
+  <view class="hint-text muted">
+    这些是当前登录了你账号的设备。如果有不认识的设备，或者已经不再使用的设备，请将其退出登录。
+  </view>
+
+  <view wx:if="{{hasOtherDevices}}" class="revoke-all-wrap">
+    <t-button theme="danger" variant="outline" block loading="{{revokingAll}}" bind:tap="revokeAllOthers">
+      退出所有其他设备
+    </t-button>
+  </view>
+</view>

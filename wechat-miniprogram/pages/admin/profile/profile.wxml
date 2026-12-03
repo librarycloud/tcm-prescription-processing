@@ -108,11 +108,31 @@
     </view>
   </view>
 
-  <view class="about">
-    <t-button variant="outline" block bind:tap="showAbout">关于</t-button>
+  <view class="app-card settings-card">
+    <view class="setting-row" hover-class="setting-row-active" bind:tap="goSecurityPrivacy">
+      <view class="setting-left">
+        <t-icon name="lock-on" size="34rpx" color="#0052d9" />
+        <text>安全与隐私（登录设备管理）</text>
+      </view>
+      <t-icon name="chevron-right" size="32rpx" color="#c9cdd4" />
+    </view>
+    <view class="setting-row" hover-class="setting-row-active" bind:tap="clearLocalCache">
+      <view class="setting-left">
+        <t-icon name="delete" size="34rpx" color="#00897b" />
+        <text>清除本地缓存</text>
+      </view>
+      <t-icon name="chevron-right" size="32rpx" color="#c9cdd4" />
+    </view>
+    <view class="setting-row" hover-class="setting-row-active" bind:tap="showAbout">
+      <view class="setting-left">
+        <t-icon name="info-circle" size="34rpx" color="#4e5969" />
+        <text>关于系统</text>
+      </view>
+      <t-icon name="chevron-right" size="32rpx" color="#c9cdd4" />
+    </view>
   </view>
 
   <view class="logout">
-    <t-button variant="outline" block bind:tap="logout">退出登录</t-button>
+    <t-button variant="outline" theme="danger" block bind:tap="logout">退出登录</t-button>
   </view>
 </view>

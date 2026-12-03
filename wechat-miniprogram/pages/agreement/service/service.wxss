@@ -18,3 +18,21 @@
 .paragraph {
   margin-bottom: 16rpx;
 }
+
+.list-item {
+  position: relative;
+  margin-bottom: 10rpx;
+  padding-left: 28rpx;
+  color: #4e5969;
+}
+
+.list-item::before {
+  content: "";
+  position: absolute;
+  left: 8rpx;
+  top: 20rpx;
+  width: 8rpx;
+  height: 8rpx;
+  border-radius: 50%;
+  background: #86909c;
+}

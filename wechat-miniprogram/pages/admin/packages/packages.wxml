@@ -15,7 +15,7 @@
   </view>
 
   <view class="filters">
-    <store-picker value="{{storeId}}" bind:change="onStoreChange" />
+    <store-picker value="{{storeId}}" bind:change="onStoreChange" bind:sync="onStoreSync" />
     <view class="status-filter">
       <t-button size="small" theme="{{status === '' ? 'primary' : 'default'}}" bind:tap="setAll">全部</t-button>
       <t-button size="small" theme="{{status === 0 ? 'primary' : 'default'}}" bind:tap="setPending">待取</t-button>

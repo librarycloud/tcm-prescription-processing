@@ -1,12 +1,14 @@
 <view class="page inventory-page">
   <view class="page-heading">
-    <view class="page-title">E6药店商品库存</view>
-    <view class="muted">搜索或扫码查看商品库存</view>
+    <view>
+      <view class="page-title">E6药店商品库存</view>
+      <view class="muted">搜索或扫码查看商品库存</view>
+    </view>
+    <store-picker wx:if="{{isSuperAdmin}}" variant="pill" value="{{storeId}}" bind:change="onStoreChange" bind:sync="onStoreSync" />
   </view>
 
   <view class="search-panel">
-    <store-picker variant="filter" prefix="门店：" value="{{storeId}}" bind:change="onStoreChange" />
-    <view class="search-row"><t-icon class="search-scan-icon" name="scan" size="44rpx" color="#0052d9" bind:tap="scan" /><t-input class="search-input" borderless suffix="查询商品" value="{{keyword}}" placeholder="名称、编码或条码" bind:change="onKeywordChange" bind:click="search" bind:enter="search" /></view>
+    <view class="search-row"><t-icon class="search-scan-icon" name="scan" size="44rpx" color="#0052d9" bind:tap="scan" /><t-input class="search-input" borderless suffix="查询商品" value="{{keyword}}" placeholder="名称、编码或条码" bind:change="onKeywordChange" bind:click="search" bind:enter="search" /><t-icon wx:if="{{keyword}}" class="search-clear-icon" name="close-circle-filled" size="36rpx" color="#c9cdd4" bind:tap="clearKeyword" /></view>
   </view>
 
   <view class="search-history" wx:if="{{!keyword && searchHistory.length > 0}}">
