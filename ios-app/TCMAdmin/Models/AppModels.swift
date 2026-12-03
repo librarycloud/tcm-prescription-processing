@@ -735,6 +735,11 @@ public struct InventoryItem: Codable, Identifiable, Hashable {
 }
 
 public struct InventoryBatch: Codable, Identifiable, Hashable {
+    public struct StoreNested: Codable, Equatable, Hashable {
+        public let id: Int?
+        public let name: String?
+    }
+
     public let id: Int
     public let batchNo: String?
     public let locationCode: String?
@@ -744,12 +749,24 @@ public struct InventoryBatch: Codable, Identifiable, Hashable {
     public let expiryDate: String?
     public let inboundDate: String?
     public let updatedAt: String?
+    public let store: StoreNested?
+    public let storeName: String?
 
-    enum CodingKeys: String, CodingKey {
-        case id, batchNo, locationCode, locationName, quantity, productionDate, expiryDate, inboundDate, updatedAt
+    public var displayStoreName: String? {
+        if let name = store?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        if let name = storeName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return nil
     }
 
-    public init(id: Int, batchNo: String? = nil, locationCode: String? = nil, locationName: String? = nil, quantity: Double? = nil, productionDate: String? = nil, expiryDate: String? = nil, inboundDate: String? = nil, updatedAt: String? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case id, batchNo, locationCode, locationName, quantity, productionDate, expiryDate, inboundDate, updatedAt, store, storeName
+    }
+
+    public init(id: Int, batchNo: String? = nil, locationCode: String? = nil, locationName: String? = nil, quantity: Double? = nil, productionDate: String? = nil, expiryDate: String? = nil, inboundDate: String? = nil, updatedAt: String? = nil, store: StoreNested? = nil, storeName: String? = nil) {
         self.id = id
         self.batchNo = batchNo
         self.locationCode = locationCode
@@ -759,6 +776,8 @@ public struct InventoryBatch: Codable, Identifiable, Hashable {
         self.expiryDate = expiryDate
         self.inboundDate = inboundDate
         self.updatedAt = updatedAt
+        self.store = store
+        self.storeName = storeName
     }
 
     public init(from decoder: Decoder) throws {
@@ -777,6 +796,8 @@ public struct InventoryBatch: Codable, Identifiable, Hashable {
         self.expiryDate = try? c.decodeIfPresent(String.self, forKey: .expiryDate)
         self.inboundDate = try? c.decodeIfPresent(String.self, forKey: .inboundDate)
         self.updatedAt = try? c.decodeIfPresent(String.self, forKey: .updatedAt)
+        self.store = try? c.decodeIfPresent(StoreNested.self, forKey: .store)
+        self.storeName = try? c.decodeIfPresent(String.self, forKey: .storeName)
 
         if let q = try? c.decodeIfPresent(Double.self, forKey: .quantity) {
             self.quantity = q

@@ -1030,8 +1030,17 @@ public extension View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    StoreSwitcherToolbarButton()
+                if SessionManager.shared.isSuperAdmin && !SessionManager.shared.stores.isEmpty {
+                    if #available(iOS 26.0, *) {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            StoreSwitcherToolbarButton()
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            StoreSwitcherToolbarButton()
+                        }
+                    }
                 }
             }
     }
@@ -1050,26 +1059,18 @@ public struct StoreSwitcherToolbarButton: View {
         
         if canDropdown {
             Menu {
-                Button {
-                    session.selectStore(nil)
+                Picker(selection: Binding(
+                    get: { session.selectedStoreId ?? 0 },
+                    set: { session.selectStore($0 == 0 ? nil : $0) }
+                )) {
+                    Text("全部门店").tag(0)
+                    ForEach(session.stores) { store in
+                        Text(store.name).tag(store.id)
+                    }
                 } label: {
-                    if session.selectedStoreId == nil {
-                        Label("全部门店", systemImage: "checkmark")
-                    } else {
-                        Text("全部门店")
-                    }
+                    EmptyView()
                 }
-                ForEach(session.stores) { store in
-                    Button {
-                        session.selectStore(store.id)
-                    } label: {
-                        if session.selectedStoreId == store.id {
-                            Label(store.name, systemImage: "checkmark")
-                        } else {
-                            Text(store.name)
-                        }
-                    }
-                }
+                .pickerStyle(.inline)
             } label: {
                 pillLabel(showChevron: true)
             }

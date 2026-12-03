@@ -1022,26 +1022,27 @@ class BarcodeScannerViewController: UIViewController, AVCaptureMetadataOutputObj
                     
                     let rows = self.buildLogicalRows(result.results)
                     guard let sku = self.extractSku(from: rows, boxHeight: boxHeight, scanLineScreenPercentage: capturedPercentage) else {
-                        DispatchQueue.main.async {
-                            self.ocrMatchCount = 0
-                            self.lastOcrResult = nil
+                        DispatchQueue.main.async { [weak self] in
+                            self?.ocrMatchCount = 0
+                            self?.lastOcrResult = nil
                         }
                         return
                     }
 
-                    DispatchQueue.main.async {
-                        if sku == self.lastOcrResult {
-                            self.ocrMatchCount += 1
+                    DispatchQueue.main.async { [weak self] in
+                        guard let strongSelf = self else { return }
+                        if sku == strongSelf.lastOcrResult {
+                            strongSelf.ocrMatchCount += 1
                         } else {
-                            self.lastOcrResult = sku
-                            self.ocrMatchCount = 1
+                            strongSelf.lastOcrResult = sku
+                            strongSelf.ocrMatchCount = 1
                         }
-                        if self.ocrMatchCount >= 2 {
-                            guard self.claimScan() else { return }
+                        if strongSelf.ocrMatchCount >= 2 {
+                            guard strongSelf.claimScan() else { return }
                             let finalSku = sku
-                            self.onScanned?(finalSku)
-                            self.lastOcrResult = nil
-                            self.ocrMatchCount = 0
+                            strongSelf.onScanned?(finalSku)
+                            strongSelf.lastOcrResult = nil
+                            strongSelf.ocrMatchCount = 0
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                                 self?.releaseScan()
                             }

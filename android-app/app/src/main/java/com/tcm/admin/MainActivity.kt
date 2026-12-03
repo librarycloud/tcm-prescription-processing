@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import android.graphics.drawable.ColorDrawable
@@ -1787,10 +1788,23 @@ private fun DetailShell(
         topBar = {
             Column {
                 TopAppBar(
-                    title = { StoreScopedTopBarTitle(title = title, allowSwitch = showStoreSwitcher) },
+                    title = {
+                        Text(
+                            text = title,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    },
+                    actions = {
+                        if (showStoreSwitcher) {
+                            StoreSwitcherActionButton(modifier = Modifier.padding(end = 10.dp))
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -1823,13 +1837,22 @@ private fun DetailShell(
 private fun AppTopBar(title: String, onMenu: () -> Unit, onScan: () -> Unit) {
     Column {
         TopAppBar(
-            title = { StoreScopedTopBarTitle(title = title, allowSwitch = true) },
+            title = {
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             navigationIcon = {
                 IconButton(onClick = onMenu) {
                     Icon(Icons.Default.Menu, contentDescription = "打开菜单")
                 }
             },
             actions = {
+                StoreSwitcherActionButton(modifier = Modifier.padding(end = 2.dp))
                 IconButton(onClick = onScan) {
                     Icon(Icons.Default.QrCodeScanner, contentDescription = "扫码", tint = Primary)
                 }
@@ -1844,66 +1867,51 @@ private fun AppTopBar(title: String, onMenu: () -> Unit, onScan: () -> Unit) {
 }
 
 @Composable
-private fun StoreScopedTopBarTitle(
-    title: String,
-    allowSwitch: Boolean = true,
-) {
+private fun StoreSwitcherActionButton(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val stores by StoreScope.stores.collectAsStateWithLifecycle()
     val selectedStoreId by StoreScope.selectedStoreId.collectAsStateWithLifecycle()
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val hasStores = allowSwitch && stores.isNotEmpty()
-    val canDropdown = hasStores && stores.size > 1
+    if (stores.isEmpty()) return
+    val canDropdown = stores.size > 1
     val activeStoreName = StoreScope.storeName(selectedStoreId, stores)
 
-    Box {
-        Column(
-            modifier = if (canDropdown) {
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { menuExpanded = true }
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-            } else {
-                Modifier
-            },
+    Box(modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(PrimarySoft)
+                .then(
+                    if (canDropdown) Modifier.clickable { menuExpanded = true } else Modifier
+                )
+                .padding(horizontal = 9.dp, vertical = 5.dp),
         ) {
+            Icon(
+                Icons.Default.Storefront,
+                contentDescription = null,
+                tint = Primary,
+                modifier = Modifier.size(13.dp),
+            )
+            Spacer(Modifier.width(4.dp))
             Text(
-                text = title,
-                fontWeight = FontWeight.Bold,
-                fontSize = if (hasStores) 17.sp else 18.sp,
+                text = activeStoreName,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 104.dp),
             )
-            if (hasStores) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 1.dp),
-                ) {
-                    Icon(
-                        Icons.Default.Storefront,
-                        contentDescription = null,
-                        tint = Primary,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = activeStoreName,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (canDropdown) {
-                        Icon(
-                            Icons.Default.ArrowDropDown,
-                            contentDescription = "切换门店",
-                            tint = Primary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                }
+            if (canDropdown) {
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = "切换门店",
+                    tint = Primary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
 

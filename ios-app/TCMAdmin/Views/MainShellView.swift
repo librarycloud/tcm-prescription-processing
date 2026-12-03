@@ -6,6 +6,7 @@ public struct MainShellView: View {
     @State private var selectedTab = 0
     @Bindable private var router = Router.shared
     var networkMonitor = NetworkMonitor.shared
+    private var session = SessionManager.shared
     
     public init() {
         let appearance = UITabBarAppearance()
@@ -104,16 +105,27 @@ public struct MainShellView: View {
                         }
                     }
                     
-                    // 右侧：全局门店切换 (全局管理员) + 扫码按钮
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        HStack(spacing: 8) {
-                            StoreSwitcherToolbarButton()
-                            Button(action: {
-                                router.presentScanner()
-                            }) {
-                                Image(systemName: "qrcode.viewfinder")
-                                    .foregroundStyle(Color.appPrimary)
+                    // 右侧：全局门店切换 (全局管理员，独立槽位与间距避免和扫码合并) + 扫码按钮
+                    if session.isSuperAdmin && !session.stores.isEmpty {
+                        if #available(iOS 26.0, *) {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                StoreSwitcherToolbarButton()
                             }
+                            .sharedBackgroundVisibility(.hidden)
+                            ToolbarSpacer(.fixed, placement: .navigationBarTrailing)
+                        } else {
+                            ToolbarItem(placement: .navigationBarTrailing) {
+                                StoreSwitcherToolbarButton()
+                            }
+                        }
+                    }
+                    
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button(action: {
+                            router.presentScanner()
+                        }) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .foregroundStyle(Color.appPrimary)
                         }
                     }
                 }

@@ -11,6 +11,7 @@ public struct E6ImportsView: View {
     @State private var page: Int = 1
     @State private var hasMore: Bool = true
     @State private var isLoadingMore: Bool = false
+    @State private var loadMoreError: String? = nil
     @State private var totalCount: Int = 0
     @State private var showDatePicker = false
     @State private var tempPickerDate = Date()
@@ -271,7 +272,7 @@ public struct E6ImportsView: View {
                     Spacer()
                 } else {
                     AppScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
+                        LazyVStack(alignment: .leading, spacing: 10) {
                             Text("共 \(totalCount) 条记录")
                                 .scaledFont(12)
                                 .foregroundStyle(Color.muted)
@@ -401,26 +402,42 @@ public struct E6ImportsView: View {
                                     }
                                 }
                             }
-                        }
+                            }
+                            Group {
+                                if hasMore && !e6Imports.isEmpty {
+                                    if loadMoreError != nil {
+                                        Button(action: {
+                                            loadMoreError = nil
+                                            Task { await loadMoreE6Imports() }
+                                        }) {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "arrow.clockwise")
+                                                Text("加载更多失败，点击重试")
+                                            }
+                                            .scaledFont(13)
+                                            .foregroundStyle(Color.muted)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 16)
+                                        }
+                                    } else if !isLoading {
+                                        ProgressView()
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 16)
+                                            .task(id: "\(page)-\(e6Imports.count)-\(isLoading)") {
+                                                await loadMoreE6Imports()
+                                            }
+                                    }
+                                }
+                            }
+                            .padding(.bottom, selectedIds.isEmpty ? 0 : 64)
                         }
                         .padding(16)
-                        Group {
-                            if hasMore && !e6Imports.isEmpty {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 16)
-                                    .task {
-                                        await loadMoreE6Imports()
-                                    }
-                            }
-                        }
-                        .padding(.bottom, selectedIds.isEmpty ? 0 : 64)
                     }
                     .refreshable {
+                        loadTask?.cancel()
                         ApiClient.shared.invalidateCache(prefixes: ["/admin/e6/imports"])
-                        page = 1
-                        hasMore = true
-                        await loadE6Imports(isLoadMore: false)
+                        loadMoreError = nil
+                        await loadE6Imports(targetPage: 1, isLoadMore: false)
                     }
                 
                     .background(Color.pageBackground.ignoresSafeArea(.all))
@@ -537,26 +554,26 @@ public struct E6ImportsView: View {
     
     private func startLoadE6Imports() {
         loadTask?.cancel()
-        page = 1
-        hasMore = true
-        loadTask = Task { await loadE6Imports(isLoadMore: false) }
+        loadMoreError = nil
+        loadTask = Task { await loadE6Imports(targetPage: 1, isLoadMore: false) }
     }
     
     private func loadMoreE6Imports() async {
-        guard hasMore && !isLoadingMore && !isLoading else { return }
-        page += 1
-        await loadE6Imports(isLoadMore: true)
+        guard hasMore && !isLoadingMore && !isLoading && loadMoreError == nil else { return }
+        await loadE6Imports(targetPage: page + 1, isLoadMore: true)
     }
 
-    private func loadE6Imports(isLoadMore: Bool = false) async {
+    private func loadE6Imports(targetPage: Int = 1, isLoadMore: Bool = false) async {
         let taskID = UUID()
         currentTaskID = taskID
         if !isLoadMore {
             isLoading = true
+            errorMessage = nil
+            loadMoreError = nil
         } else {
             isLoadingMore = true
+            loadMoreError = nil
         }
-        errorMessage = nil
         defer {
             if currentTaskID == taskID {
                 isLoading = false
@@ -569,23 +586,32 @@ public struct E6ImportsView: View {
                 status: selectedStatus,
                 orderDate: orderDate,
                 storeId: session.selectedStoreId,
-                page: page,
+                page: targetPage,
                 pageSize: 20
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, currentTaskID == taskID else { return }
             
+            self.page = targetPage
             if isLoadMore {
-                self.e6Imports.append(contentsOf: res.items)
+                let existingIds = Set(self.e6Imports.map(\.id))
+                let uniqueNewItems = res.items.filter { !existingIds.contains($0.id) }
+                self.e6Imports.append(contentsOf: uniqueNewItems)
+                self.totalCount = res.total
+                self.hasMore = !uniqueNewItems.isEmpty && self.e6Imports.count < res.total
             } else {
                 self.e6Imports = res.items
+                self.totalCount = res.total
+                self.hasMore = !res.items.isEmpty && self.e6Imports.count < res.total
             }
-            self.totalCount = res.total
-            self.hasMore = self.e6Imports.count < res.total
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled else { return }
-            self.errorMessage = error.localizedDescription
+            guard !Task.isCancelled, currentTaskID == taskID else { return }
+            if isLoadMore {
+                self.loadMoreError = error.localizedDescription
+            } else {
+                self.errorMessage = error.localizedDescription
+            }
         }
     }
     

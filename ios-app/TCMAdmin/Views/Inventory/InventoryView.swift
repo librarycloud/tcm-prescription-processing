@@ -434,9 +434,16 @@ struct InventoryView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(alignment: .center) {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Text("批号：\(batch.batchNo?.isEmpty == false ? batch.batchNo! : "-")")
-                                            .scaledFont(14, weight: .semibold)
-                                            .foregroundStyle(Color.ink)
+                                        HStack(spacing: 6) {
+                                            Text("批号：\(batch.batchNo?.isEmpty == false ? batch.batchNo! : "-")")
+                                                .scaledFont(14, weight: .semibold)
+                                                .foregroundStyle(Color.ink)
+                                                .lineLimit(1)
+                                            if session.isSuperAdmin, let sName = batch.displayStoreName {
+                                                StatusPill(text: sName)
+                                                    .fixedSize()
+                                            }
+                                        }
                                         
                                         HStack(spacing: 0) {
                                             Text("货位：")

@@ -225,9 +225,9 @@ public struct DifferencesView: View {
                                     }
                                 }
                             }
-                            if hasMoreProducts {
+                            if hasMoreProducts && !isLoading {
                                 Color.clear.frame(height: 10)
-                                    .task { await loadMoreProducts() }
+                                    .task(id: "\(productsPage)-\(products.count)-\(isLoading)") { await loadMoreProducts() }
                             }
                         }
                     }
@@ -269,9 +269,9 @@ public struct DifferencesView: View {
                                     }
                                 }
                             }
-                            if hasMoreLogs {
+                            if hasMoreLogs && !isLoading {
                                 Color.clear.frame(height: 10)
-                                    .task { await loadMoreLogs() }
+                                    .task(id: "\(logsPage)-\(logs.count)-\(isLoading)") { await loadMoreLogs() }
                             }
                         }
                     }
