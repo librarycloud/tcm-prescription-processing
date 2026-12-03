@@ -25,7 +25,7 @@ public enum ApiError: LocalizedError {
     }
 }
 
-public class ApiClient: NSObject, URLSessionTaskDelegate {
+public final class ApiClient: NSObject, URLSessionTaskDelegate {
     public static let shared = ApiClient()
     
     private let serverUrlKey = "tcm_server_api_base_url"
@@ -159,7 +159,7 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
     }
     
     // MARK: - Generic Response Cache
-    private final class CacheEntryObject: NSObject {
+    private final class CacheEntryObject: NSObject, @unchecked Sendable {
         let data: Data
         let savedAt: Date
         init(data: Data, savedAt: Date) {
@@ -168,14 +168,14 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
         }
     }
     
-    private let memoryCache: NSCache<NSString, CacheEntryObject> = {
+    private nonisolated(unsafe) let memoryCache: NSCache<NSString, CacheEntryObject> = {
         let cache = NSCache<NSString, CacheEntryObject>()
         cache.totalCostLimit = 64 * 1024 * 1024 // 64 MB 内存缓存上限
         cache.countLimit = 256
         return cache
     }()
-    private var memoryKeys = Set<String>()
-    private var cacheGeneration = 0
+    private nonisolated(unsafe) var memoryKeys = Set<String>()
+    private nonisolated(unsafe) var cacheGeneration = 0
     private let cacheQueue = DispatchQueue(label: "com.tcm.apiCache", attributes: .concurrent)
     private let diskQueue = DispatchQueue(label: "com.tcm.apiDiskCache", qos: .utility)
 
@@ -788,7 +788,14 @@ public class ApiClient: NSObject, URLSessionTaskDelegate {
     public func fetchStores() async throws -> [StoreItem] {
         let isSuperAdmin = await MainActor.run { SessionManager.shared.currentUser?.role == 0 }
         guard isSuperAdmin else { return [] }
-        return try await request(path: "/stores", queryParams: ["status": "1"])
+        struct StoreListResponse: Decodable {
+            let list: [StoreItem]?
+        }
+        let res: StoreListResponse = try await request(
+            path: "/stores",
+            queryParams: ["page": "1", "pageSize": "100", "status": "1"]
+        )
+        return res.list ?? []
     }
     
     // 调拨专属门店列表（所有员工可用）

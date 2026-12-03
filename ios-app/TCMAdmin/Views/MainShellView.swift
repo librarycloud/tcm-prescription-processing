@@ -85,9 +85,11 @@ public struct MainShellView: View {
                 }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    // 中间：标题 + 全局门店切换 (全局管理员可见)
+                    // 中间：标题 (强制居中)
                     ToolbarItem(placement: .principal) {
-                        StoreScopedNavTitle(title: navTitle(for: selectedTab))
+                        Text(navTitle(for: selectedTab))
+                            .font(.headline)
+                            .foregroundStyle(Color.ink)
                     }
                     
                     // 左侧：菜单按钮
@@ -102,13 +104,16 @@ public struct MainShellView: View {
                         }
                     }
                     
-                    // 右侧：扫码按钮 (打开原生相机 4 路分发扫码)
+                    // 右侧：全局门店切换 (全局管理员) + 扫码按钮
                     ToolbarItem(placement: .navigationBarTrailing) {
-                        Button(action: {
-                            router.presentScanner()
-                        }) {
-                            Image(systemName: "qrcode.viewfinder")
-                                .foregroundStyle(Color.appPrimary)
+                        HStack(spacing: 8) {
+                            StoreSwitcherToolbarButton()
+                            Button(action: {
+                                router.presentScanner()
+                            }) {
+                                Image(systemName: "qrcode.viewfinder")
+                                    .foregroundStyle(Color.appPrimary)
+                            }
                         }
                     }
                 }

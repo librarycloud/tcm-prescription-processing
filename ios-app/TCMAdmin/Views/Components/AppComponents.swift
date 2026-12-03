@@ -1030,8 +1030,8 @@ public extension View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    StoreScopedNavTitle(title: title)
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    StoreSwitcherToolbarButton()
                 }
             }
     }
@@ -1039,13 +1039,10 @@ public extension View {
 
 // MARK: - 顶栏全局门店切换器 (全局管理员)
 @MainActor
-public struct StoreScopedNavTitle: View {
-    public let title: String
+public struct StoreSwitcherToolbarButton: View {
     private var session = SessionManager.shared
     
-    public init(title: String) {
-        self.title = title
-    }
+    public init() {}
     
     public var body: some View {
         let hasStores = session.isSuperAdmin && !session.stores.isEmpty
@@ -1074,39 +1071,30 @@ public struct StoreScopedNavTitle: View {
                     }
                 }
             } label: {
-                titleContent(showStore: true, showChevron: true)
+                pillLabel(showChevron: true)
             }
-        } else {
-            titleContent(showStore: hasStores, showChevron: false)
+        } else if hasStores {
+            pillLabel(showChevron: false)
         }
     }
     
-    @ViewBuilder
-    private func titleContent(showStore: Bool, showChevron: Bool) -> some View {
-        if showStore {
-            VStack(spacing: 1) {
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.ink)
-                    .lineLimit(1)
-                HStack(spacing: 3) {
-                    Image(systemName: "storefront")
-                        .font(.system(size: 10, weight: .medium))
-                    Text(session.activeStoreName)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                    if showChevron {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
-                }
-                .foregroundStyle(Color.appPrimary)
-            }
-        } else {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(Color.ink)
+    private func pillLabel(showChevron: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "storefront")
+                .font(.system(size: 11, weight: .semibold))
+            Text(session.activeStoreName)
+                .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
+            if showChevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+            }
         }
+        .foregroundStyle(Color.appPrimary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.appPrimarySoft)
+        .clipShape(.rect(cornerRadius: 14))
+        .fixedSize()
     }
 }
