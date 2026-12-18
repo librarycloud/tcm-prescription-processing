@@ -15,10 +15,17 @@ export const CHECK_STATUS = Object.freeze({
   CONFIRMED: 6,
 });
 
+function roundQty(value) {
+  return Math.round(Number(value || 0) * 1000) / 1000;
+}
+
 function quantity(value) {
+  if (value === undefined || value === null || typeof value === "boolean" || String(value).trim() === "") {
+    throw new AppError("盘点数量必须是大于等于0的数字", 400);
+  }
   const result = Number(value);
   if (!Number.isFinite(result) || result < 0) throw new AppError("盘点数量必须是大于等于0的数字", 400);
-  return result;
+  return roundQty(result);
 }
 
 function text(value) {
@@ -65,12 +72,25 @@ function isRecountReady(item) {
     && (item.recountQty === null || item.recountQty === undefined);
 }
 
+function canEditInitialRecord(item, actor) {
+  if (!actor || item.firstCountQty === null || item.firstCountQty === undefined) return false;
+  if (item.recountQty !== null && item.recountQty !== undefined) return false;
+  const reviewStatus = Number(item.reviewStatus || 0);
+  return (reviewStatus === 0 || reviewStatus === 2) && Number(item.firstCountedBy) === Number(actor.id);
+}
+
+function canEditRecountRecord(item, actor) {
+  if (!actor || item.recountQty === null || item.recountQty === undefined) return false;
+  const reviewStatus = Number(item.reviewStatus || 0);
+  return (reviewStatus === 0 || reviewStatus === 2) && Number(item.recountedBy) === Number(actor.id);
+}
+
 function normalizeItem(item, counted = true, actor = null) {
   const countedQty = effectiveCount(item);
   const systemQty = currentSystem(item);
-  const difference = countedQty === null ? null : countedQty - systemQty;
+  const difference = countedQty === null ? null : roundQty(countedQty - systemQty);
   const needsAdjustment = countedQty !== null && (
-    difference !== 0 || item.locationStatus === 1 || (Number(item.systemQty) === 0 && countedQty > 0)
+    difference !== 0 || Number(item.locationStatus || 0) === 1 || (Number(item.systemQty) === 0 && countedQty > 0)
   );
   const normalized = {
     id: item.id ?? null,
@@ -105,16 +125,8 @@ function normalizeItem(item, counted = true, actor = null) {
     difference,
     needsAdjustment,
     needsRecount: isRecountReady(item),
-    canEditInitial: Boolean(
-      actor && item.firstCountQty !== null && item.firstCountQty !== undefined
-      && Number(item.reviewStatus || 0) === 0
-      && Number(item.firstCountedBy) === Number(actor.id),
-    ),
-    canEditRecount: Boolean(
-      actor && item.recountQty !== null && item.recountQty !== undefined
-      && Number(item.reviewStatus || 0) === 0
-      && Number(item.recountedBy) === Number(actor.id),
-    ),
+    canEditInitial: canEditInitialRecord(item, actor),
+    canEditRecount: canEditRecountRecord(item, actor),
   };
   return redactInventoryForStoreStaff(normalized, actor);
 }
@@ -156,7 +168,13 @@ export async function listGoodsChecks(prisma, actor, query = {}) {
   const page = toPositiveInt(query.page, 1);
   const pageSize = Math.min(toPositiveInt(query.pageSize, 20), 100);
   const where = { ...businessScope(actor, query.storeId) };
-  if (query.status !== undefined && query.status !== "") where.status = Number(query.status);
+  if (query.status !== undefined && query.status !== null && query.status !== "") {
+    const parsedStatus = Number(query.status);
+    if (!Number.isInteger(parsedStatus) || parsedStatus < 0 || parsedStatus > 2) {
+      throw new AppError("盘点状态不正确", 400);
+    }
+    where.status = parsedStatus;
+  }
   const [checks, total] = await Promise.all([
     prisma.ydGoodsCheck.findMany({
       where, include: { store: { select: { id: true, name: true, code: true } } },
@@ -166,14 +184,15 @@ export async function listGoodsChecks(prisma, actor, query = {}) {
   ]);
   return {
     list: await Promise.all(checks.map(async (check) => {
-      const [itemTotal, counted, pendingRecount, confirmed, adjustment] = await Promise.all([
-        prisma.ydGoodsCheckItem.count({ where: { checkId: check.id } }),
+      const [itemTotal, missingCount, counted, pendingRecount, confirmed, adjustment] = await Promise.all([
+        prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, storeId: check.storeId } }),
+        countMissingCandidates(prisma, check),
         prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, firstCountQty: { not: null } } }),
         prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, checkStatus: CHECK_STATUS.PENDING_RECOUNT, reviewStatus: 1 } }),
         prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, reviewStatus: 1 } }),
         countAdjustmentItems(prisma, check.id, check.storeId),
       ]);
-      return { ...check, summary: { total: itemTotal, counted, pendingRecount, adjustment, confirmed } };
+      return { ...check, summary: { total: itemTotal + missingCount, counted, missing: missingCount, pendingRecount, adjustment, confirmed } };
     })),
     pagination: { page, pageSize, total, pages: Math.ceil(total / pageSize) },
   };
@@ -205,13 +224,15 @@ export async function updateGoodsCheck(prisma, actor, id, payload = {}) {
   assertManager(actor);
   const check = await getCheck(prisma, actor, id);
   const { checkName, checkType, categoryCodes } = validateCheckFields(payload);
-  const hasItems = await prisma.ydGoodsCheckItem.count({ where: { checkId: check.id } });
   const requestedStoreId = payload.storeId === undefined ? check.storeId : await resolveBusinessStoreId(prisma, actor, payload.storeId);
-  if (hasItems && requestedStoreId !== check.storeId) throw new AppError("已有盘点记录，不能修改所属门店", 400);
-  return prisma.ydGoodsCheck.update({
-    where: { id: check.id },
-    data: { storeId: requestedStoreId, checkName, checkType, categoryCodes: categoryCodes.length ? categoryCodes : null },
-    include: { store: { select: { id: true, name: true, code: true } } },
+  return prisma.$transaction(async (tx) => {
+    const hasItems = await tx.ydGoodsCheckItem.count({ where: { checkId: check.id } });
+    if (hasItems && requestedStoreId !== check.storeId) throw new AppError("已有盘点记录，不能修改所属门店", 400);
+    return tx.ydGoodsCheck.update({
+      where: { id: check.id },
+      data: { storeId: requestedStoreId, checkName, checkType, categoryCodes: categoryCodes.length ? categoryCodes : null },
+      include: { store: { select: { id: true, name: true, code: true } } },
+    });
   });
 }
 
@@ -231,11 +252,25 @@ export async function getGoodsCheck(prisma, actor, id, query = {}) {
     return { ...check, items: [], summary: null, pagination: { page: 1, pageSize: 0, total: 0, pages: 0 } };
   }
   const status = text(query.status);
+  const keyword = text(query.keyword);
   const page = toPositiveInt(query.page, 1);
   const pageSize = Math.min(toPositiveInt(query.pageSize, 10), 100);
   const offset = (page - 1) * pageSize;
   const includeSummary = text(query.summary) !== "0";
-  const itemBaseWhere = { checkId: check.id, storeId: check.storeId };
+  const keywordProductFilter = keyword
+    ? {
+      OR: [
+        { productCode: { contains: keyword } },
+        { name: { contains: keyword } },
+        { barcode: { contains: keyword } },
+      ],
+    }
+    : null;
+  const itemBaseWhere = {
+    checkId: check.id,
+    storeId: check.storeId,
+    ...(keywordProductFilter ? { product: keywordProductFilter } : {}),
+  };
   if (status === "counted") itemBaseWhere.firstCountQty = { not: null };
   if (status === "mine") itemBaseWhere.OR = [{ firstCountedBy: Number(actor.id) }, { recountedBy: Number(actor.id) }];
   if (status === "recount") {
@@ -243,46 +278,51 @@ export async function getGoodsCheck(prisma, actor, id, query = {}) {
     itemBaseWhere.reviewStatus = 1;
   }
 
-  const [allItemCount, itemCount] = includeSummary
-    ? await Promise.all([
-      prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, storeId: check.storeId } }),
-      prisma.ydGoodsCheckItem.count({ where: itemBaseWhere }),
-    ])
-    : [0, 0];
-  const [missingCount, counted, pendingRecount, mine, adjustment] = includeSummary
-    ? await Promise.all([
-      countMissingCandidates(prisma, check),
-      prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, firstCountQty: { not: null } } }),
-      prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, checkStatus: CHECK_STATUS.PENDING_RECOUNT, reviewStatus: 1 } }),
-      prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, OR: [{ firstCountedBy: Number(actor.id) }, { recountedBy: Number(actor.id) }] } }),
-      countAdjustmentItems(prisma, check.id, check.storeId),
-    ])
-    : [0, 0, 0, 0, 0];
-  const total = allItemCount + missingCount;
-  const summary = { total, counted, missing: missingCount, pendingRecount, adjustment, mine };
+  const [itemCount, summary] = await Promise.all([
+    status === "missing" || status === "adjustment"
+      ? Promise.resolve(0)
+      : prisma.ydGoodsCheckItem.count({ where: itemBaseWhere }),
+    includeSummary
+      ? Promise.all([
+        prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, storeId: check.storeId } }),
+        countMissingCandidates(prisma, check),
+        prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, firstCountQty: { not: null } } }),
+        prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, checkStatus: CHECK_STATUS.PENDING_RECOUNT, reviewStatus: 1 } }),
+        prisma.ydGoodsCheckItem.count({ where: { checkId: check.id, OR: [{ firstCountedBy: Number(actor.id) }, { recountedBy: Number(actor.id) }] } }),
+        countAdjustmentItems(prisma, check.id, check.storeId),
+      ]).then(([allItemCount, missingCount, counted, pendingRecount, mine, adjustment]) => ({
+        total: allItemCount + missingCount,
+        counted,
+        missing: missingCount,
+        pendingRecount,
+        adjustment,
+        mine,
+      }))
+      : Promise.resolve(null),
+  ]);
+
   let filteredTotal = itemCount;
   let rows = [];
   if (status === "missing") {
-    filteredTotal = missingCount;
-    rows = await missingCandidatePage(prisma, check, page, pageSize, text(query.keyword));
+    filteredTotal = keyword
+      ? await countMissingCandidates(prisma, check, keyword)
+      : (summary ? summary.missing : await countMissingCandidates(prisma, check));
+    rows = await missingCandidatePage(prisma, check, page, pageSize, keyword, actor);
   } else if (status === "adjustment") {
-    filteredTotal = adjustment;
-    const ids = await adjustmentItemIds(prisma, check.id, check.storeId, offset, pageSize);
+    filteredTotal = keyword
+      ? await countAdjustmentItems(prisma, check.id, check.storeId, keyword)
+      : (summary ? summary.adjustment : await countAdjustmentItems(prisma, check.id, check.storeId));
+    const ids = await adjustmentItemIds(prisma, check.id, check.storeId, offset, pageSize, keyword);
     if (ids.length) {
       const found = await prisma.ydGoodsCheckItem.findMany({ where: { id: { in: ids } }, include: { product: productInclude } });
       const byId = new Map(found.map((row) => [row.id, row]));
       rows = ids.map((itemId) => byId.get(itemId)).filter(Boolean);
     }
-  } else if (status === "" && !includeSummary) {
-    rows = await prisma.ydGoodsCheckItem.findMany({
-      where: itemBaseWhere,
-      include: { product: productInclude },
-      orderBy: [{ productId: "asc" }, { batchNo: "asc" }, { systemLocationName: "asc" }],
-      skip: offset,
-      take: pageSize,
-    });
   } else if (status === "") {
-    filteredTotal = total;
+    const missingForFilter = keyword
+      ? await countMissingCandidates(prisma, check, keyword)
+      : (summary ? summary.missing : await countMissingCandidates(prisma, check));
+    filteredTotal = itemCount + missingForFilter;
     const existingTake = offset < itemCount ? Math.min(pageSize, itemCount - offset) : 0;
     const existingRows = existingTake
       ? await prisma.ydGoodsCheckItem.findMany({
@@ -295,8 +335,8 @@ export async function getGoodsCheck(prisma, actor, id, query = {}) {
       : [];
     const missingTake = pageSize - existingRows.length;
     const missingOffset = Math.max(0, offset - itemCount);
-    const missingRows = missingTake && missingOffset < missingCount
-      ? await missingCandidateSlice(prisma, check, missingOffset, missingTake)
+    const missingRows = missingTake && missingOffset < missingForFilter
+      ? await missingCandidateSlice(prisma, check, missingOffset, missingTake, keyword, actor)
       : [];
     rows = existingRows.concat(missingRows);
   } else {
@@ -309,9 +349,9 @@ export async function getGoodsCheck(prisma, actor, id, query = {}) {
     });
   }
   const items = status === "missing"
-    ? rows.map((item) => redactInventoryForStoreStaff(item, actor))
+    ? rows
     : status === ""
-      ? rows.map((item) => item.id === null ? normalizeItem(item, false, actor) : normalizeItem(item, true, actor))
+      ? rows.map((item) => item.__missingCandidate ? item : normalizeItem(addInventoryPrices([item])[0], true, actor))
       : addInventoryPrices(rows).map((item) => normalizeItem(item, true, actor));
   return {
     ...check,
@@ -350,14 +390,15 @@ async function countMissingCandidates(prisma, check, keyword = "") {
   return Number(row?.total || 0);
 }
 
-async function missingCandidatePage(prisma, check, page, pageSize, keyword = "") {
+async function missingCandidatePage(prisma, check, page, pageSize, keyword = "", actor = null) {
   const offset = (page - 1) * pageSize;
-  return missingCandidateSlice(prisma, check, offset, pageSize, keyword);
+  return missingCandidateSlice(prisma, check, offset, pageSize, keyword, actor);
 }
 
-async function missingCandidateSlice(prisma, check, offset, pageSize, keyword = "") {
+async function missingCandidateSlice(prisma, check, offset, pageSize, keyword = "", actor = null) {
   const rows = await prisma.$queryRaw(Prisma.sql`
-    SELECT i.product_id AS productId, i.batch_no AS batchNo, i.location_name AS systemLocationName,
+    SELECT i.product_id AS productId, i.batch_no AS batchNo,
+      i.location_code AS systemLocationCode, i.location_name AS systemLocationName,
       i.quantity AS systemQty, p.id AS product_id, p.product_code AS productCode, p.name,
       p.barcode, p.specification, p.dosage_form AS dosageForm, p.manufacturer,
       p.category_attribute AS categoryAttribute, p.unit, p.retail_price AS retailPrice
@@ -367,57 +408,183 @@ async function missingCandidateSlice(prisma, check, offset, pageSize, keyword = 
     ORDER BY i.product_id ASC, i.batch_no ASC, i.location_name ASC
     LIMIT ${pageSize} OFFSET ${offset}
   `);
-  return rows.map((row) => normalizeItem({
-    checkId: check.id,
-    storeId: check.storeId,
-    productId: Number(row.productId),
-    product: {
-      id: Number(row.product_id), productCode: row.productCode, name: row.name, barcode: row.barcode,
-      specification: row.specification, dosageForm: row.dosageForm, manufacturer: row.manufacturer,
-      categoryAttribute: row.categoryAttribute, unit: row.unit, retailPrice: row.retailPrice,
-    },
-    batchNo: row.batchNo,
-    systemLocationName: row.systemLocationName,
-    systemQty: row.systemQty,
-    firstCountQty: null,
-    checkStatus: CHECK_STATUS.UNCOUNTED,
-  }, false));
+  return rows.map((row) => ({
+    ...normalizeItem({
+      checkId: check.id,
+      storeId: check.storeId,
+      productId: Number(row.productId),
+      product: {
+        id: Number(row.product_id), productCode: row.productCode, name: row.name, barcode: row.barcode,
+        specification: row.specification, dosageForm: row.dosageForm, manufacturer: row.manufacturer,
+        categoryAttribute: row.categoryAttribute, unit: row.unit, retailPrice: row.retailPrice,
+      },
+      batchNo: row.batchNo,
+      systemLocationCode: row.systemLocationCode || "",
+      systemLocationName: row.systemLocationName || "",
+      systemQty: row.systemQty,
+      firstCountQty: null,
+      checkStatus: CHECK_STATUS.UNCOUNTED,
+    }, false, actor),
+    __missingCandidate: true,
+  }));
 }
 
 const adjustmentPredicate = Prisma.sql`(
-  location_status = 1
-  OR (system_qty = 0 AND first_count_qty > 0)
-  OR (recount_qty IS NOT NULL AND recount_qty <> COALESCE(recount_system_qty, 0))
-  OR (recount_qty IS NULL AND first_count_qty IS NOT NULL AND first_count_qty <> system_qty)
+  c.location_status = 1
+  OR (c.system_qty = 0 AND c.first_count_qty > 0)
+  OR (c.recount_qty IS NOT NULL AND c.recount_qty <> COALESCE(c.recount_system_qty, 0))
+  OR (c.recount_qty IS NULL AND c.first_count_qty IS NOT NULL AND c.first_count_qty <> c.system_qty)
 )`;
 
-async function countAdjustmentItems(prisma, checkId, storeId) {
-  const [row] = await prisma.$queryRaw(Prisma.sql`SELECT COUNT(*) AS total FROM yd_goods_check_item WHERE store_id = ${storeId} AND check_id = ${checkId} AND ${adjustmentPredicate}`);
+function adjustmentKeywordSql(keyword = "") {
+  if (!keyword) return Prisma.sql`1 = 1`;
+  const value = `%${keyword}%`;
+  return Prisma.sql`(p.product_code LIKE ${value} OR p.name LIKE ${value} OR p.barcode LIKE ${value})`;
+}
+
+async function countAdjustmentItems(prisma, checkId, storeId, keyword = "") {
+  const [row] = await prisma.$queryRaw(Prisma.sql`
+    SELECT COUNT(*) AS total
+    FROM yd_goods_check_item c
+    INNER JOIN e6_pharmacy_products p ON p.id = c.product_id
+    WHERE c.store_id = ${storeId} AND c.check_id = ${checkId} AND ${adjustmentPredicate} AND ${adjustmentKeywordSql(keyword)}
+  `);
   return Number(row?.total || 0);
 }
 
-async function adjustmentItemIds(prisma, checkId, storeId, offset, pageSize) {
+async function adjustmentItemIds(prisma, checkId, storeId, offset, pageSize, keyword = "") {
   const rows = await prisma.$queryRaw(Prisma.sql`
-    SELECT id FROM yd_goods_check_item
-    WHERE store_id = ${storeId} AND check_id = ${checkId} AND ${adjustmentPredicate}
-    ORDER BY product_id ASC, batch_no ASC, system_location_name ASC
+    SELECT c.id FROM yd_goods_check_item c
+    INNER JOIN e6_pharmacy_products p ON p.id = c.product_id
+    WHERE c.store_id = ${storeId} AND c.check_id = ${checkId} AND ${adjustmentPredicate} AND ${adjustmentKeywordSql(keyword)}
+    ORDER BY c.product_id ASC, c.batch_no ASC, c.system_location_name ASC
     LIMIT ${pageSize} OFFSET ${offset}
   `);
   return rows.map((row) => Number(row.id));
 }
 
-async function inventorySnapshot(prisma, check, productId, batchNo, locationCode) {
+async function inventorySnapshot(prisma, check, productId, batchNo, locationCode, locationName) {
   const where = { storeId: check.storeId, productId, batchNo };
-  if (locationCode !== undefined && locationCode !== null) where.locationCode = text(locationCode);
+  if (locationName !== undefined && locationName !== null) {
+    where.locationName = text(locationName);
+  } else if (locationCode !== undefined && locationCode !== null) {
+    where.locationCode = text(locationCode);
+  }
   const rows = await prisma.e6PharmacyInventoryBatch.findMany({ where, orderBy: { id: "asc" } });
-  if (!rows.length) return { quantity: 0, locationCode: text(locationCode) || "", locationName: "" };
-  if (rows.length === 1) return { quantity: Number(rows[0].quantity || 0), locationCode: rows[0].locationCode || "", locationName: rows[0].locationName || "" };
-  return { quantity: rows.reduce((sum, row) => sum + Number(row.quantity || 0), 0), locationCode: rows[0].locationCode || "", locationName: rows[0].locationName || "" };
+  if (!rows.length) {
+    return {
+      quantity: 0,
+      locationCode: text(locationCode) || "",
+      locationName: text(locationName) || "",
+    };
+  }
+  if (rows.length === 1) {
+    return {
+      quantity: roundQty(rows[0].quantity || 0),
+      locationCode: rows[0].locationCode || "",
+      locationName: rows[0].locationName || "",
+    };
+  }
+  return {
+    quantity: roundQty(rows.reduce((sum, row) => sum + Number(row.quantity || 0), 0)),
+    locationCode: rows[0].locationCode || "",
+    locationName: rows[0].locationName || "",
+  };
+}
+
+function hasOwnPayloadField(payload, keys) {
+  return keys.some((key) => Object.prototype.hasOwnProperty.call(payload, key) && payload[key] !== undefined);
+}
+
+async function resolveCountLocation(
+  prisma,
+  storeId,
+  payload,
+  systemLocationCode,
+  systemLocationName,
+  fallback = null,
+  { allowLegacyAliases = false } = {},
+) {
+  const codeKeys = allowLegacyAliases ? ["countLocationCode", "locationCode"] : ["countLocationCode"];
+  const nameKeys = allowLegacyAliases ? ["countLocationName", "locationName"] : ["countLocationName"];
+  const hasCodeField = hasOwnPayloadField(payload, codeKeys);
+  const hasNameField = hasOwnPayloadField(payload, nameKeys);
+  if (!hasCodeField && !hasNameField) {
+    if (fallback) {
+      return {
+        countLocationCode: fallback.countLocationCode ?? null,
+        countLocationName: fallback.countLocationName ?? null,
+        locationStatus: Number(fallback.locationStatus || 0),
+      };
+    }
+    return { countLocationCode: null, countLocationName: null, locationStatus: 0 };
+  }
+
+  let requestedCode = hasCodeField
+    ? text(allowLegacyAliases ? (payload.countLocationCode ?? payload.locationCode) : payload.countLocationCode)
+    : "";
+  let requestedName = hasNameField
+    ? text(allowLegacyAliases ? (payload.countLocationName ?? payload.locationName) : payload.countLocationName)
+    : "";
+
+  if (!requestedCode && !requestedName) {
+    return { countLocationCode: null, countLocationName: null, locationStatus: 0 };
+  }
+
+  let resolvedCode = requestedCode;
+  let resolvedName = requestedName;
+
+  if (resolvedCode) {
+    let loc = await prisma.e6PharmacyLocation.findFirst({ where: { storeId, code: resolvedCode } });
+    if (!loc && resolvedCode.includes("-")) {
+      const parsedCode = text(resolvedCode.split("-")[0]);
+      if (parsedCode) {
+        loc = await prisma.e6PharmacyLocation.findFirst({ where: { storeId, code: parsedCode } });
+        if (loc) resolvedCode = loc.code;
+      }
+    }
+    if (loc) {
+      resolvedCode = loc.code;
+      resolvedName = loc.name;
+    }
+  } else if (resolvedName) {
+    let loc = await prisma.e6PharmacyLocation.findFirst({ where: { storeId, name: resolvedName } });
+    if (!loc && resolvedName.includes("-")) {
+      const [prefixCode, ...rest] = resolvedName.split("-");
+      const suffixName = text(rest.join("-"));
+      loc = await prisma.e6PharmacyLocation.findFirst({
+        where: {
+          storeId,
+          OR: [{ code: text(prefixCode) }, ...(suffixName ? [{ name: suffixName }] : [])],
+        },
+      });
+    }
+    if (loc) {
+      resolvedCode = loc.code;
+      resolvedName = loc.name;
+    }
+  }
+
+  const sysCode = text(systemLocationCode);
+  const sysName = text(systemLocationName);
+  const matchesSystem = (resolvedCode && sysCode && resolvedCode === sysCode)
+    || (resolvedName && sysName && resolvedName === sysName && (!resolvedCode || !sysCode));
+
+  if (matchesSystem) {
+    return { countLocationCode: null, countLocationName: null, locationStatus: 0 };
+  }
+  return {
+    countLocationCode: resolvedCode || null,
+    countLocationName: resolvedName || null,
+    locationStatus: resolvedCode || resolvedName ? 1 : 0,
+  };
 }
 
 function checkStatusForInitial(systemQty, countedQty) {
-  if (systemQty === 0 && countedQty > 0) return CHECK_STATUS.NEW_BATCH;
-  return countedQty === systemQty ? CHECK_STATUS.MATCH_PENDING_REVIEW : CHECK_STATUS.PENDING_RECOUNT;
+  const sys = roundQty(systemQty);
+  const cnt = roundQty(countedQty);
+  if (sys === 0 && cnt > 0) return CHECK_STATUS.NEW_BATCH;
+  return cnt === sys ? CHECK_STATUS.MATCH_PENDING_REVIEW : CHECK_STATUS.PENDING_RECOUNT;
 }
 
 export async function addInitialCount(prisma, actor, checkId, payload = {}) {
@@ -430,101 +597,111 @@ export async function addInitialCount(prisma, actor, checkId, payload = {}) {
   if (requestedItemId && !requestedItem) throw new AppError("盘点明细不存在或不属于当前盘点单", 404);
   if (requestedItem && (
     requestedItem.firstCountQty === null || requestedItem.firstCountQty === undefined
-    || Number(requestedItem.reviewStatus || 0) !== 0
+    || (requestedItem.recountQty !== null && requestedItem.recountQty !== undefined)
+    || ![0, 2].includes(Number(requestedItem.reviewStatus || 0))
     || Number(requestedItem.firstCountedBy) !== Number(actor.id)
-  )) throw new AppError("只能修改本人未复核的初盘记录", 403);
+  )) throw new AppError("只能修改本人未进入复盘且未通过复核的初盘记录", 403);
   const productId = toPositiveInt(payload.productId, 0);
   if (!productId) throw new AppError("请选择商品", 400);
   if (requestedItem && Number(requestedItem.productId) !== productId) throw new AppError("不能修改盘点记录的商品", 400);
   const product = await prisma.e6PharmacyProduct.findUnique({ where: { id: productId } });
   if (!product) throw new AppError("商品不存在或不属于该门店", 404);
+  const categoryCodes = normalizeCategoryCodes(check.categoryCodes);
+  if (categoryCodes.length && !categoryCodes.includes(text(product.categoryCode))) {
+    throw new AppError("该商品不在当前盘点分类范围内", 400);
+  }
   const batchNo = text(payload.batchNo ?? requestedItem?.batchNo);
   if (requestedItem && batchNo !== text(requestedItem.batchNo)) throw new AppError("不能修改盘点记录的批号", 400);
-  const requestedLocationCode = requestedItem
-    ? requestedItem.systemLocationCode
-    : payload.locationCode === undefined ? undefined : text(payload.locationCode);
   const requestedLocationName = requestedItem
     ? requestedItem.systemLocationName
     : payload.locationName === undefined ? undefined : text(payload.locationName);
-    
-  let snapshot;
-  if (requestedLocationCode !== undefined) {
-    snapshot = await inventorySnapshot(prisma, check, productId, batchNo, requestedLocationCode);
-  } else if (requestedLocationName !== undefined) {
-    // legacy support
-    const where = { storeId: check.storeId, productId, batchNo };
-    if (requestedLocationName !== null) where.locationName = requestedLocationName;
-    const rows = await prisma.e6PharmacyInventoryBatch.findMany({ where, orderBy: { id: "asc" } });
-    if (!rows.length) snapshot = { quantity: 0, locationCode: "", locationName: requestedLocationName || "" };
-    else if (rows.length === 1) snapshot = { quantity: Number(rows[0].quantity || 0), locationCode: rows[0].locationCode || "", locationName: rows[0].locationName || "" };
-    else snapshot = { quantity: rows.reduce((sum, row) => sum + Number(row.quantity || 0), 0), locationCode: rows[0].locationCode || "", locationName: rows[0].locationName || "" };
-  } else {
-    snapshot = await inventorySnapshot(prisma, check, productId, batchNo, undefined);
-  }
-  if (snapshot.quantity <= 0) throw new AppError("当前批次无库存，无需盘点", 400);
-  
-  const systemLocationCode = snapshot.locationCode || "";
-  const systemLocationName = snapshot.locationName || "";
-  const existing = requestedItem || await prisma.ydGoodsCheckItem.findFirst({ where: { checkId: check.id, productId, batchNo, systemLocationName } });
-  if (existing?.firstCountQty !== null && existing?.firstCountQty !== undefined) {
-    if (Number(existing.reviewStatus || 0) !== 0 || Number(existing.firstCountedBy) !== Number(actor.id)) {
-      throw new AppError("该记录已被其他盘点员录入或已复核，不能修改", 403);
-    }
-  }
+  const requestedLocationCode = requestedItem
+    ? requestedItem.systemLocationCode
+    : payload.locationCode === undefined ? undefined : text(payload.locationCode);
+
+  const snapshot = await inventorySnapshot(
+    prisma,
+    check,
+    productId,
+    batchNo,
+    requestedLocationCode,
+    requestedLocationName,
+  );
   const firstCountQty = quantity(payload.firstCountQty ?? payload.countQty);
-  const systemQty = payload.systemQty === undefined || payload.systemQty === null || payload.systemQty === ""
-    ? snapshot.quantity
-    : quantity(payload.systemQty);
-    
-  let countLocationCode = requestedItem ? requestedItem.countLocationCode : null;
-  let countLocationName = requestedItem ? requestedItem.countLocationName : null;
-  
-  const requestedCountLocationCode = text(payload.countLocationCode);
-  const requestedCountLocationName = text(payload.countLocationName);
-  
-  if (requestedCountLocationCode !== null && requestedCountLocationCode !== undefined) {
-    countLocationCode = requestedCountLocationCode !== systemLocationCode ? requestedCountLocationCode : null;
-    if (countLocationCode) {
-      let loc = await prisma.e6PharmacyLocation.findFirst({ where: { storeId: check.storeId, code: countLocationCode } });
-      if (!loc && countLocationCode.includes('-')) {
-        const parsedCode = countLocationCode.split('-')[0];
-        loc = await prisma.e6PharmacyLocation.findFirst({ where: { storeId: check.storeId, code: parsedCode } });
-        if (loc) countLocationCode = loc.code;
-      }
-      countLocationName = loc ? loc.name : "";
-    } else {
-      countLocationName = null;
-    }
-  } else if (requestedCountLocationName !== null && requestedCountLocationName !== undefined) {
-    countLocationName = requestedCountLocationName !== systemLocationName ? requestedCountLocationName : null;
-    if (countLocationName) {
-      const loc = await prisma.e6PharmacyLocation.findFirst({ where: { storeId: check.storeId, name: countLocationName } });
-      countLocationCode = loc ? loc.code : null;
-    } else {
-      countLocationCode = null;
-    }
+  if (snapshot.quantity <= 0 && firstCountQty <= 0) {
+    throw new AppError("当前批次无库存，无需盘点", 400);
   }
 
-  const data = {
-    checkId: check.id, storeId: check.storeId, productId, batchNo,
-    systemLocationCode, systemLocationName,
-    countLocationCode, countLocationName,
-    systemQty, firstCountQty,
-    firstCountedAt: new Date(), firstCountedBy: Number(actor.id),
-    recountQty: null, recountSystemQty: null, recountedAt: null, recountedBy: null,
-    locationStatus: countLocationCode && countLocationCode !== systemLocationCode ? 1 : 0,
-    checkStatus: checkStatusForInitial(snapshot.quantity, firstCountQty), reviewStatus: 0,
-    reviewedBy: null, reviewedAt: null,
-  };
-  const item = existing
-    ? await prisma.ydGoodsCheckItem.update({ where: { id: existing.id }, data, include: { product: productInclude } })
-    : await prisma.ydGoodsCheckItem.create({ data, include: { product: productInclude } });
-  await prisma.ydGoodsCheck.update({ where: { id: check.id }, data: { status: 1, startedAt: check.startedAt || new Date() } });
+  const systemLocationCode = snapshot.locationCode || "";
+  const systemLocationName = snapshot.locationName || "";
+  const systemQty = roundQty(snapshot.quantity);
+
+  const existingPrecheck = requestedItem || await prisma.ydGoodsCheckItem.findFirst({
+    where: { checkId: check.id, productId, batchNo, systemLocationName },
+  });
+  const locData = await resolveCountLocation(
+    prisma,
+    check.storeId,
+    payload,
+    systemLocationCode,
+    systemLocationName,
+    existingPrecheck,
+  );
+
+  const item = await prisma.$transaction(async (tx) => {
+    const freshCheck = await tx.ydGoodsCheck.findUnique({ where: { id: check.id } });
+    if (!freshCheck || Number(freshCheck.status) === 2) throw new AppError("盘点单已完成", 400);
+
+    const existing = requestedItemId
+      ? await tx.ydGoodsCheckItem.findFirst({ where: { id: requestedItemId, checkId: check.id } })
+      : await tx.ydGoodsCheckItem.findFirst({ where: { checkId: check.id, productId, batchNo, systemLocationName } });
+    if (existing?.firstCountQty !== null && existing?.firstCountQty !== undefined) {
+      if (existing.recountQty !== null && existing.recountQty !== undefined) {
+        throw new AppError("该记录已进入复盘，不能修改初盘", 403);
+      }
+      if (![0, 2].includes(Number(existing.reviewStatus || 0)) || Number(existing.firstCountedBy) !== Number(actor.id)) {
+        throw new AppError("该记录已被其他盘点员录入或已复核，不能修改", 403);
+      }
+    }
+
+    const data = {
+      checkId: check.id,
+      storeId: check.storeId,
+      productId,
+      batchNo,
+      systemLocationCode,
+      systemLocationName,
+      ...locData,
+      systemQty,
+      firstCountQty,
+      firstCountedAt: new Date(),
+      firstCountedBy: Number(actor.id),
+      recountQty: null,
+      recountSystemQty: null,
+      recountedAt: null,
+      recountedBy: null,
+      checkStatus: checkStatusForInitial(systemQty, firstCountQty),
+      reviewStatus: 0,
+      reviewedBy: null,
+      reviewedAt: null,
+    };
+
+    const saved = existing
+      ? await tx.ydGoodsCheckItem.update({ where: { id: existing.id }, data, include: { product: productInclude } })
+      : await tx.ydGoodsCheckItem.create({ data, include: { product: productInclude } });
+
+    await tx.ydGoodsCheck.updateMany({
+      where: { id: check.id, status: { not: 2 } },
+      data: { status: 1, startedAt: freshCheck.startedAt || new Date() },
+    });
+    return saved;
+  });
   return normalizeItem(item, true, actor);
 }
 
 export async function recountGoodsCheckItem(prisma, actor, itemId, payload = {}) {
   const id = toPositiveInt(itemId, 0);
+  if (!id) throw new AppError("盘点明细不正确", 400);
   const item = await prisma.ydGoodsCheckItem.findUnique({ where: { id }, include: { check: true } });
   if (!item) throw new AppError("盘点明细不存在", 404);
   const check = await getCheck(prisma, actor, item.checkId);
@@ -535,109 +712,97 @@ export async function recountGoodsCheckItem(prisma, actor, itemId, payload = {})
       throw new AppError("初盘记录复核通过后才能进行复盘", 403);
     }
   } else {
-    if (Number(item.reviewStatus || 0) !== 0) throw new AppError("该复盘记录已复核，不能修改", 403);
-    if (Number(item.recountedBy) !== Number(actor.id)) throw new AppError("只能修改本人未复核的复盘记录", 403);
+    if (![0, 2].includes(Number(item.reviewStatus || 0))) throw new AppError("该复盘记录已复核，不能修改", 403);
+    if (Number(item.recountedBy) !== Number(actor.id)) throw new AppError("只能修改本人未通过复核的复盘记录", 403);
   }
   const recountQty = quantity(payload.recountQty ?? payload.countQty);
-  const snapshot = await inventorySnapshot(prisma, item.check, item.productId, item.batchNo, item.systemLocationName);
-  if (snapshot.quantity <= 0) throw new AppError("当前批次无库存，无需盘点", 400);
-  const status = recountQty === snapshot.quantity ? CHECK_STATUS.RECOUNT_MATCH_PENDING_REVIEW : CHECK_STATUS.PENDING_ADJUSTMENT;
-  const countLocationName = payload.countLocationName === undefined
-    ? item.countLocationName
-    : text(payload.countLocationName) && text(payload.countLocationName) !== text(item.systemLocationName)
-      ? text(payload.countLocationName)
-      : null;
-  const updated = await prisma.ydGoodsCheckItem.update({
-    where: { id }, data: {
-      recountQty, recountSystemQty: snapshot.quantity, recountedAt: new Date(), recountedBy: Number(actor.id),
-      checkStatus: status, reviewStatus: 0, countLocationName,
-      locationStatus: countLocationName && countLocationName !== text(item.systemLocationName) ? 1 : 0,
-    }, include: { product: productInclude },
+  const snapshot = await inventorySnapshot(prisma, item.check, item.productId, item.batchNo, undefined, item.systemLocationName);
+  if (snapshot.quantity <= 0 && Number(item.systemQty || 0) <= 0 && recountQty <= 0) {
+    throw new AppError("当前批次无库存，无需盘点", 400);
+  }
+  const recountSystemQty = roundQty(snapshot.quantity);
+  const status = recountQty === recountSystemQty ? CHECK_STATUS.RECOUNT_MATCH_PENDING_REVIEW : CHECK_STATUS.PENDING_ADJUSTMENT;
+  const locData = await resolveCountLocation(
+    prisma,
+    check.storeId,
+    payload,
+    item.systemLocationCode,
+    item.systemLocationName,
+    item,
+  );
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const freshCheck = await tx.ydGoodsCheck.findUnique({ where: { id: check.id } });
+    if (!freshCheck || Number(freshCheck.status) === 2) throw new AppError("盘点单已完成", 400);
+    const guardWhere = !hasRecount
+      ? { id, checkStatus: CHECK_STATUS.PENDING_RECOUNT, reviewStatus: 1, recountQty: null }
+      : { id, reviewStatus: { in: [0, 2] }, recountedBy: Number(actor.id) };
+    const result = await tx.ydGoodsCheckItem.updateMany({
+      where: guardWhere,
+      data: {
+        recountQty,
+        recountSystemQty,
+        recountedAt: new Date(),
+        recountedBy: Number(actor.id),
+        checkStatus: status,
+        reviewStatus: 0,
+        reviewedBy: null,
+        reviewedAt: null,
+        ...locData,
+      },
+    });
+    if (!result.count) throw new AppError("盘点记录状态已变化，请刷新后重试", 409);
+    return tx.ydGoodsCheckItem.findUnique({ where: { id }, include: { product: productInclude } });
   });
   return normalizeItem(updated, true, actor);
 }
 
 export async function updateGoodsCheckLocation(prisma, actor, itemId, payload = {}) {
   const id = toPositiveInt(itemId, 0);
+  if (!id) throw new AppError("盘点明细不正确", 400);
   const item = await prisma.ydGoodsCheckItem.findUnique({ where: { id }, include: { check: true } });
   if (!item) throw new AppError("盘点明细不存在", 404);
   const check = await getCheck(prisma, actor, item.checkId);
   if (Number(check.status) === 2) throw new AppError("盘点单已完成", 400);
+  if (item.firstCountQty === null || item.firstCountQty === undefined) throw new AppError("请先录入初盘数量后再修改货位", 400);
   if (Number(item.reviewStatus || 0) === 1) throw new AppError("该记录已复核，不能修改货位", 403);
-  
-  let locationCode = text(payload.countLocationCode ?? payload.locationCode);
-  let locationName = null;
-  const legacyLocationName = text(payload.countLocationName ?? payload.locationName);
-  
-  if (locationCode) {
-    const loc = await prisma.e6PharmacyLocation.findFirst({ where: { storeId: check.storeId, code: locationCode } });
-    locationName = loc ? loc.name : "";
-  } else if (legacyLocationName) {
-    locationName = legacyLocationName;
+  if (isStoreStaff(actor) && Number(item.firstCountedBy) !== Number(actor.id) && Number(item.recountedBy) !== Number(actor.id)) {
+    throw new AppError("只能修改本人录入记录的货位", 403);
   }
-  
-  const changed = locationCode 
-    ? locationCode !== text(item.systemLocationCode)
-    : locationName !== text(item.systemLocationName);
-    
-  if (changed && !locationCode && locationName) {
-    const loc = await prisma.e6PharmacyLocation.findFirst({ where: { storeId: check.storeId, name: locationName } });
-    if (loc) locationCode = loc.code;
-  }
-  
+
+  const locData = await resolveCountLocation(
+    prisma,
+    check.storeId,
+    payload,
+    item.systemLocationCode,
+    item.systemLocationName,
+    null,
+    { allowLegacyAliases: true },
+  );
   const updated = await prisma.ydGoodsCheckItem.update({
     where: { id },
-    data: {
-      countLocationCode: changed ? locationCode : null,
-      countLocationName: changed ? locationName : null,
-      locationStatus: changed ? 1 : 0
-    },
-    include: { product: productInclude }
+    data: locData,
+    include: { product: productInclude },
   });
   return normalizeItem(updated, true, actor);
 }
 
 export async function reviewGoodsCheckItem(prisma, actor, itemId, payload = {}) {
+  assertManager(actor);
   const id = toPositiveInt(itemId, 0);
+  if (!id) throw new AppError("盘点明细不正确", 400);
   const item = await prisma.ydGoodsCheckItem.findUnique({ where: { id } });
   if (!item) throw new AppError("盘点明细不存在", 404);
-  await getCheck(prisma, actor, item.checkId);
+  const check = await getCheck(prisma, actor, item.checkId);
+  if (Number(check.status) === 2) throw new AppError("盘点单已完成", 400);
   if (item.firstCountQty === null || item.firstCountQty === undefined) throw new AppError("只能复核已完成盘点的记录", 400);
   if (Number(item.reviewStatus || 0) === 1) throw new AppError("该记录已经复核", 409);
   if ((item.firstCountedBy && Number(item.firstCountedBy) === Number(actor.id)) || (item.recountedBy && Number(item.recountedBy) === Number(actor.id))) throw new AppError("需要第二名盘点员确认", 400);
   const approved = payload.approved === false || Number(payload.reviewStatus) === 2 ? false : true;
   const isInitialRecountGate = Number(item.checkStatus) === CHECK_STATUS.PENDING_RECOUNT && item.recountQty === null;
-  const updated = await prisma.ydGoodsCheckItem.update({
-    where: { id },
-    data: {
-      reviewStatus: approved ? 1 : 2,
-      reviewedBy: Number(actor.id),
-      reviewedAt: new Date(),
-      ...(approved && !isInitialRecountGate ? { checkStatus: CHECK_STATUS.CONFIRMED } : {}),
-    },
-    include: { product: productInclude },
-  });
-  return normalizeItem(updated);
-}
-
-export async function reviewGoodsCheckItems(prisma, actor, itemIds, payload = {}) {
-  const ids = [...new Set((Array.isArray(itemIds) ? itemIds : []).map((value) => toPositiveInt(value, 0)).filter(Boolean))];
-  if (!ids.length) throw new AppError("请选择需要复核的盘点记录", 400);
-  const items = await prisma.ydGoodsCheckItem.findMany({ where: { id: { in: ids } } });
-  if (items.length !== ids.length) throw new AppError("部分盘点记录不存在", 404);
-  const checkId = toPositiveInt(payload.checkId, 0);
-  if (checkId && items.some((item) => Number(item.checkId) !== checkId)) throw new AppError("盘点记录不属于当前盘点单", 400);
-  for (const item of items) {
-    await getCheck(prisma, actor, item.checkId);
-    if (item.firstCountQty === null || item.firstCountQty === undefined) throw new AppError("只能复核已完成盘点的记录", 400);
-    if (Number(item.reviewStatus) === 1) throw new AppError("部分记录已经确认，请刷新后重试", 409);
-    if ((item.firstCountedBy && Number(item.firstCountedBy) === Number(actor.id)) || (item.recountedBy && Number(item.recountedBy) === Number(actor.id))) throw new AppError("需要第二名盘点员确认", 400);
-  }
-  const approved = !(payload.approved === false || Number(payload.reviewStatus) === 2);
-  await prisma.$transaction(items.map((item) => {
-    const isInitialRecountGate = Number(item.checkStatus) === CHECK_STATUS.PENDING_RECOUNT && item.recountQty === null;
-    return prisma.ydGoodsCheckItem.update({
-      where: { id: item.id },
+  const updated = await prisma.$transaction(async (tx) => {
+    const result = await tx.ydGoodsCheckItem.updateMany({
+      where: { id, reviewStatus: { not: 1 } },
       data: {
         reviewStatus: approved ? 1 : 2,
         reviewedBy: Number(actor.id),
@@ -645,7 +810,48 @@ export async function reviewGoodsCheckItems(prisma, actor, itemIds, payload = {}
         ...(approved && !isInitialRecountGate ? { checkStatus: CHECK_STATUS.CONFIRMED } : {}),
       },
     });
-  }));
+    if (!result.count) throw new AppError("该记录已经复核，请刷新后重试", 409);
+    return tx.ydGoodsCheckItem.findUnique({ where: { id }, include: { product: productInclude } });
+  });
+  return normalizeItem(updated, true, actor);
+}
+
+export async function reviewGoodsCheckItems(prisma, actor, itemIds, payload = {}) {
+  assertManager(actor);
+  const ids = [...new Set((Array.isArray(itemIds) ? itemIds : []).map((value) => toPositiveInt(value, 0)).filter(Boolean))];
+  if (!ids.length) throw new AppError("请选择需要复核的盘点记录", 400);
+  const items = await prisma.ydGoodsCheckItem.findMany({ where: { id: { in: ids } } });
+  if (items.length !== ids.length) throw new AppError("部分盘点记录不存在", 404);
+  const checkId = toPositiveInt(payload.checkId, 0);
+  if (checkId && items.some((item) => Number(item.checkId) !== checkId)) throw new AppError("盘点记录不属于当前盘点单", 400);
+  const checkCache = new Map();
+  for (const item of items) {
+    let check = checkCache.get(item.checkId);
+    if (!check) {
+      check = await getCheck(prisma, actor, item.checkId);
+      checkCache.set(item.checkId, check);
+    }
+    if (Number(check.status) === 2) throw new AppError("盘点单已完成", 400);
+    if (item.firstCountQty === null || item.firstCountQty === undefined) throw new AppError("只能复核已完成盘点的记录", 400);
+    if (Number(item.reviewStatus) === 1) throw new AppError("部分记录已经确认，请刷新后重试", 409);
+    if ((item.firstCountedBy && Number(item.firstCountedBy) === Number(actor.id)) || (item.recountedBy && Number(item.recountedBy) === Number(actor.id))) throw new AppError("需要第二名盘点员确认", 400);
+  }
+  const approved = !(payload.approved === false || Number(payload.reviewStatus) === 2);
+  await prisma.$transaction(async (tx) => {
+    for (const item of items) {
+      const isInitialRecountGate = Number(item.checkStatus) === CHECK_STATUS.PENDING_RECOUNT && item.recountQty === null;
+      const res = await tx.ydGoodsCheckItem.updateMany({
+        where: { id: item.id, reviewStatus: { not: 1 } },
+        data: {
+          reviewStatus: approved ? 1 : 2,
+          reviewedBy: Number(actor.id),
+          reviewedAt: new Date(),
+          ...(approved && !isInitialRecountGate ? { checkStatus: CHECK_STATUS.CONFIRMED } : {}),
+        },
+      });
+      if (!res.count) throw new AppError("部分记录已经确认，请刷新后重试", 409);
+    }
+  });
   return { count: items.length, approved };
 }
 
@@ -658,34 +864,67 @@ export async function listGoodsCheckItems(prisma, actor, checkId, query = {}) {
   if (query.locationName) where.OR = [{ systemLocationName: { contains: text(query.locationName) } }, { countLocationName: { contains: text(query.locationName) } }];
   const checkStatus = query.checkStatus ?? query.check_status;
   const missingRequested = String(checkStatus ?? "") === "missing" || text(query.status) === "missing";
-  if (checkStatus !== undefined && checkStatus !== "" && !missingRequested) where.checkStatus = Number(checkStatus);
-  if (Number(checkStatus) === CHECK_STATUS.PENDING_RECOUNT) where.reviewStatus = 1;
+  if (checkStatus !== undefined && checkStatus !== "" && !missingRequested) {
+    const parsedCheckStatus = Number(checkStatus);
+    if (!Number.isInteger(parsedCheckStatus) || !Object.values(CHECK_STATUS).includes(parsedCheckStatus)) {
+      throw new AppError("盘点状态参数不正确", 400);
+    }
+    where.checkStatus = parsedCheckStatus;
+    if (parsedCheckStatus === CHECK_STATUS.PENDING_RECOUNT) where.reviewStatus = 1;
+  }
   const locationStatus = query.locationStatus ?? query.location_status;
-  if (locationStatus !== undefined && locationStatus !== "") where.locationStatus = Number(locationStatus);
-  const rows = await prisma.ydGoodsCheckItem.findMany({ where, include: { product: productInclude }, orderBy: [{ productId: "asc" }, { batchNo: "asc" }, { systemLocationName: "asc" }] });
-  const pricedRows = missingRequested ? rows : addInventoryPrices(rows);
-  let list = pricedRows.map((item) => normalizeItem(item, true, actor));
+  let parsedLocationStatus = null;
+  if (locationStatus !== undefined && locationStatus !== "") {
+    parsedLocationStatus = Number(locationStatus);
+    if (![0, 1].includes(parsedLocationStatus)) throw new AppError("货位状态参数不正确", 400);
+    where.locationStatus = parsedLocationStatus;
+  }
+
   const status = missingRequested ? "missing" : text(query.status);
+  if (status === "missing") {
+    if (parsedLocationStatus === 1) {
+      const page = toPositiveInt(query.page, 1); const pageSize = Math.min(toPositiveInt(query.pageSize, 50), 200);
+      return { list: [], pagination: { page, pageSize, total: 0, pages: 0 } };
+    }
+    const allCheckedRows = await prisma.ydGoodsCheckItem.findMany({
+      where: { checkId: check.id, storeId: check.storeId },
+      select: { productId: true, batchNo: true, systemLocationName: true },
+    });
+    const missing = await missingCandidates(
+      prisma,
+      check,
+      allCheckedRows,
+      keyword,
+      actor,
+      text(query.batchNo),
+      text(query.locationName),
+    );
+    const page = toPositiveInt(query.page, 1); const pageSize = Math.min(toPositiveInt(query.pageSize, 50), 200);
+    return { list: missing.slice((page - 1) * pageSize, page * pageSize), pagination: { page, pageSize, total: missing.length, pages: Math.ceil(missing.length / pageSize) } };
+  }
+
+  const rows = await prisma.ydGoodsCheckItem.findMany({ where, include: { product: productInclude }, orderBy: [{ productId: "asc" }, { batchNo: "asc" }, { systemLocationName: "asc" }] });
+  const pricedRows = addInventoryPrices(rows);
+  let list = pricedRows.map((item) => normalizeItem(item, true, actor));
   if (status === "recount") list = list.filter((row) => row.checkStatus === CHECK_STATUS.PENDING_RECOUNT && row.reviewStatus === 1);
   if (status === "adjustment") list = list.filter((row) => row.needsAdjustment);
   if (status === "unreviewed") list = list.filter((row) => row.reviewStatus === 0 && row.firstCountQty !== null);
   if (status === "new") list = list.filter((row) => row.checkStatus === CHECK_STATUS.NEW_BATCH);
-  if (status === "missing") {
-    const missing = await missingCandidates(prisma, check, rows, keyword, actor);
-    const page = toPositiveInt(query.page, 1); const pageSize = Math.min(toPositiveInt(query.pageSize, 50), 200);
-    return { list: missing.slice((page - 1) * pageSize, page * pageSize), pagination: { page, pageSize, total: missing.length, pages: Math.ceil(missing.length / pageSize) } };
-  }
   const page = toPositiveInt(query.page, 1); const pageSize = Math.min(toPositiveInt(query.pageSize, 50), 200); const total = list.length;
   return { list: list.slice((page - 1) * pageSize, page * pageSize), pagination: { page, pageSize, total, pages: Math.ceil(total / pageSize) } };
 }
 
-async function missingCandidates(prisma, check, rows, keyword, actor = null) {
+async function missingCandidates(prisma, check, rows, keyword, actor = null, batchNo = "", locationName = "") {
   const categoryCodes = normalizeCategoryCodes(check.categoryCodes);
   const productWhere = productFilter(categoryCodes, keyword);
-  const inventories = await prisma.e6PharmacyInventoryBatch.findMany({ where: { storeId: check.storeId, quantity: { gt: 0 }, ...(Object.keys(productWhere).length ? { product: productWhere } : {}) }, include: { product: productInclude }, orderBy: [{ productId: "asc" }, { batchNo: "asc" }] });
-  const counted = new Set(rows.map((row) => itemKey(row.productId, row.batchNo, row.systemLocationCode)));
+  const invWhere = { storeId: check.storeId, quantity: { gt: 0 } };
+  if (Object.keys(productWhere).length) invWhere.product = productWhere;
+  if (batchNo) invWhere.batchNo = { contains: batchNo };
+  if (locationName) invWhere.locationName = { contains: locationName };
+  const inventories = await prisma.e6PharmacyInventoryBatch.findMany({ where: invWhere, include: { product: productInclude }, orderBy: [{ productId: "asc" }, { batchNo: "asc" }, { locationName: "asc" }] });
+  const counted = new Set(rows.map((row) => itemKey(row.productId, row.batchNo, row.systemLocationName)));
   return inventories
-    .filter((row) => !counted.has(itemKey(row.productId, row.batchNo, row.locationCode)))
+    .filter((row) => !counted.has(itemKey(row.productId, row.batchNo, row.locationName)))
     .map((row) => normalizeItem({
       checkId: check.id,
       storeId: check.storeId,
@@ -705,61 +944,109 @@ export async function listGoodsCheckCandidates(prisma, actor, checkId, query = {
   const keyword = text(query.keyword);
   const myCounted = isStoreStaff(actor) && (query.myCounted === true || text(query.myCounted) === "1");
   const countedOnly = query.countedOnly === true || text(query.countedOnly) === "1";
-  const productWhere = productFilter([], keyword);
-  const inventories = await prisma.e6PharmacyInventoryBatch.findMany({ where: { storeId: check.storeId, quantity: { gt: 0 }, ...(Object.keys(productWhere).length ? { product: productWhere } : {}) }, include: { product: productInclude }, orderBy: [{ productId: "asc" }, { batchNo: "asc" }, { locationName: "asc" }] });
+  const categoryCodes = normalizeCategoryCodes(check.categoryCodes);
+  const productWhere = productFilter(categoryCodes, keyword);
+  const inventories = await prisma.e6PharmacyInventoryBatch.findMany({
+    where: { storeId: check.storeId, quantity: { gt: 0 }, ...(Object.keys(productWhere).length ? { product: productWhere } : {}) },
+    include: { product: productInclude },
+    orderBy: [{ productId: "asc" }, { batchNo: "asc" }, { locationName: "asc" }],
+  });
   const rows = await prisma.ydGoodsCheckItem.findMany({
-    where: { checkId: check.id },
+    where: {
+      checkId: check.id,
+      ...(Object.keys(productWhere).length ? { product: productWhere } : {}),
+    },
     select: {
       id: true, productId: true, batchNo: true, systemLocationCode: true, systemLocationName: true,
       countLocationCode: true, countLocationName: true, systemQty: true, firstCountQty: true,
-      recountQty: true, recountSystemQty: true, checkStatus: true, reviewStatus: true,
+      recountQty: true, recountSystemQty: true, locationStatus: true, checkStatus: true, reviewStatus: true,
       firstCountedBy: true, recountedBy: true,
       product: { select: productInclude.select },
     },
+    orderBy: [{ productId: "asc" }, { batchNo: "asc" }, { systemLocationName: "asc" }],
   });
   const visibleRows = myCounted
     ? rows.filter((row) => Number(row.firstCountedBy) === Number(actor.id) || Number(row.recountedBy) === Number(actor.id))
     : rows;
-  const itemsByKey = new Map(visibleRows.map((row) => [itemKey(row.productId, row.batchNo, row.systemLocationCode), row]));
-  const result = inventories.flatMap((row) => {
-    const item = itemsByKey.get(itemKey(row.productId, row.batchNo, row.locationCode));
-    if ((myCounted || countedOnly) && !item) return [];
+  const itemsByKey = new Map(visibleRows.map((row) => [itemKey(row.productId, row.batchNo, row.systemLocationName), row]));
+  const matchedKeys = new Set();
+
+  const buildCandidate = (invRow, item) => {
+    const firstCountQty = item?.firstCountQty === null || item?.firstCountQty === undefined ? null : Number(item.firstCountQty);
+    const recountQty = item?.recountQty === null || item?.recountQty === undefined ? null : Number(item.recountQty);
+    const recountSystemQty = item?.recountSystemQty === null || item?.recountSystemQty === undefined ? null : Number(item.recountSystemQty);
+    const sysQty = item ? Number(item.systemQty || 0) : Number(invRow?.quantity || 0);
+    const effQty = recountQty !== null ? recountQty : firstCountQty;
+    const effSysQty = recountQty !== null ? Number(recountSystemQty || 0) : sysQty;
+    const difference = effQty === null ? null : roundQty(effQty - effSysQty);
+    const locationStatus = item ? Number(item.locationStatus || 0) : 0;
+    const needsAdjustment = effQty !== null && (difference !== 0 || locationStatus === 1 || (sysQty === 0 && effQty > 0));
+    const product = invRow?.product || item?.product || null;
+    const retailPrice = product?.retailPrice === null || product?.retailPrice === undefined ? null : Number(product.retailPrice);
     return {
-      ...row,
-      quantity: Number(row.quantity || 0),
-      counted: Boolean(item && item.firstCountQty !== null && item.firstCountQty !== undefined),
+      ...(invRow || { id: item.id, checkId: check.id, storeId: check.storeId, productId: item.productId, product, batchNo: item.batchNo, productionDate: null, expiryDate: null }),
+      price: retailPrice,
+      quantity: Number(invRow?.quantity || 0),
+      counted: Boolean(item && firstCountQty !== null),
       checkItemId: item?.id || null,
-      systemLocationCode: item?.systemLocationCode || row.locationCode || "",
-      systemLocationName: item?.systemLocationName || row.locationName || "",
+      systemLocationCode: item?.systemLocationCode || invRow?.locationCode || "",
+      systemLocationName: item?.systemLocationName || invRow?.locationName || "",
+      locationCode: invRow?.locationCode || item?.systemLocationCode || "",
+      locationName: invRow?.locationName || item?.systemLocationName || "",
       countLocationCode: item?.countLocationCode || null,
       countLocationName: item?.countLocationName || null,
-      systemQty: item ? Number(item.systemQty || 0) : Number(row.quantity || 0),
-      firstCountQty: item?.firstCountQty === null || item?.firstCountQty === undefined ? null : Number(item.firstCountQty),
-      recountQty: item?.recountQty === null || item?.recountQty === undefined ? null : Number(item.recountQty),
-      recountSystemQty: item?.recountSystemQty === null || item?.recountSystemQty === undefined ? null : Number(item.recountSystemQty),
+      locationStatus,
+      systemQty: sysQty,
+      firstCountQty,
+      recountQty,
+      recountSystemQty,
+      difference,
+      needsAdjustment,
       firstCountedBy: item?.firstCountedBy ?? null,
       recountedBy: item?.recountedBy ?? null,
       checkStatus: item ? Number(item.checkStatus || 0) : CHECK_STATUS.UNCOUNTED,
       reviewStatus: item ? Number(item.reviewStatus || 0) : 0,
       needsRecount: Boolean(item && isRecountReady(item)),
-      canEditInitial: Boolean(item && item.firstCountQty !== null && item.firstCountQty !== undefined && Number(item.reviewStatus || 0) === 0 && Number(item.firstCountedBy) === Number(actor.id)),
-      canEditRecount: Boolean(item && item.recountQty !== null && item.recountQty !== undefined && Number(item.reviewStatus || 0) === 0 && Number(item.recountedBy) === Number(actor.id)),
+      canEditInitial: Boolean(item && canEditInitialRecord(item, actor)),
+      canEditRecount: Boolean(item && canEditRecountRecord(item, actor)),
     };
+  };
+
+  const result = inventories.flatMap((row) => {
+    const key = itemKey(row.productId, row.batchNo, row.locationName);
+    const item = itemsByKey.get(key);
+    if (item) matchedKeys.add(key);
+    if ((myCounted || countedOnly) && !item) return [];
+    return buildCandidate(row, item);
   });
+
+  for (const [key, item] of itemsByKey.entries()) {
+    if (matchedKeys.has(key)) continue;
+    result.push(buildCandidate(null, item));
+  }
+
   return result.map((item) => redactInventoryForStoreStaff(item, actor));
 }
 
 export async function finishGoodsCheck(prisma, actor, checkId) {
+  assertManager(actor);
   const check = await getCheck(prisma, actor, checkId);
-  await prisma.ydGoodsCheck.update({ where: { id: check.id }, data: { status: 2, finishedAt: new Date() } });
-  return { ...check, status: 2, finishedAt: new Date() };
+  if (Number(check.status) === 2) throw new AppError("盘点单已完成", 400);
+  const finishedAt = new Date();
+  const updated = await prisma.ydGoodsCheck.updateMany({
+    where: { id: check.id, status: { not: 2 } },
+    data: { status: 2, finishedAt },
+  });
+  if (!updated.count) throw new AppError("盘点单已完成", 400);
+  return { ...check, status: 2, finishedAt };
 }
 
 export async function exportGoodsCheck(prisma, actor, checkId, type = "all") {
+  assertManager(actor);
   const check = await getCheck(prisma, actor, checkId);
   const rows = await prisma.ydGoodsCheckItem.findMany({ where: { checkId: check.id }, include: { product: productInclude }, orderBy: [{ productId: "asc" }, { batchNo: "asc" }] });
   const pricedRows = addInventoryPrices(rows);
-  let list = pricedRows.map(normalizeItem);
+  let list = pricedRows.map((item) => normalizeItem(item, true, actor));
   if (type === "recount") list = list.filter((row) => row.checkStatus === CHECK_STATUS.PENDING_RECOUNT && row.reviewStatus === 1);
   if (type === "adjustment") list = list.filter((row) => row.needsAdjustment);
   const userIds = [...new Set(list.flatMap((row) => [row.firstCountedBy, row.recountedBy, row.reviewedBy]).filter(Boolean))];

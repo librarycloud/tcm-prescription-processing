@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ACTIVE_TRANSFER_STATUSES,
   TRANSFER_OUTBOUND_STATUS,
   TRANSFER_RETURN_STATUS,
   TRANSFER_STATUS,
@@ -14,6 +15,9 @@ import {
 } from "../src/services/permissionService.js";
 import {
   calculateTransferStatus,
+  deleteStoreTransferReturn,
+  getStoreTransferStats,
+  listStoreTransfers,
   updateStoreTransferReturn,
 } from "../src/services/storeTransferService.js";
 
@@ -211,4 +215,135 @@ test("confirmed return records cannot be updated", async () => {
     ),
     /已确认的归还记录不能修改/,
   );
+});
+
+test("pendingConfirm filter and stats exclude cancelled and returned transfers", async () => {
+  const findManyArgs = [];
+  const countArgs = [];
+  const prisma = {
+    storeTransfer: {
+      findMany: async (args) => {
+        findManyArgs.push(args);
+        return [];
+      },
+      count: async (args) => {
+        countArgs.push(args);
+        return 0;
+      },
+    },
+  };
+
+  await listStoreTransfers(prisma, { role: 0 }, { pendingConfirm: "1" });
+  const pendingCondition = findManyArgs[0].where.AND.find((entry) => entry.OR);
+  assert.deepEqual(pendingCondition.status, { in: ACTIVE_TRANSFER_STATUSES });
+
+  await getStoreTransferStats(prisma, { role: 0 });
+  const pendingStatsQuery = countArgs.find((args) => Array.isArray(args.where.OR));
+  assert.deepEqual(pendingStatsQuery.where.status, { in: ACTIVE_TRANSFER_STATUSES });
+});
+
+test("deleteStoreTransferReturn returns computed fields and respects outbound status", async () => {
+  let deletedId = null;
+  const mockTransfer = (outboundStatus = TRANSFER_OUTBOUND_STATUS.CONFIRMED) => ({
+    id: 11,
+    transferNo: "DB202608100001",
+    fromStoreId: 1,
+    toStoreId: 2,
+    transferDate: new Date("2026-08-01T00:00:00.000Z"),
+    expectedReturnDate: new Date("2099-08-20T00:00:00.000Z"),
+    status: TRANSFER_STATUS.BORROWING,
+    outboundStatus,
+    fromStore: { id: 1, name: "调出门店" },
+    toStore: { id: 2, name: "调入门店" },
+    creator: { id: 8, name: "调入管理员" },
+    items: [
+      {
+        id: 21,
+        itemName: "测试物品",
+        quantity: 10,
+        unit: "盒",
+        returns: deletedId
+          ? [
+              {
+                id: 33,
+                transferItemId: 21,
+                quantity: 2,
+                status: TRANSFER_RETURN_STATUS.CONFIRMED,
+                createdAt: new Date("2026-08-08T01:00:00.000Z"),
+              },
+            ]
+          : [
+              {
+                id: 31,
+                transferItemId: 21,
+                quantity: 4,
+                status: TRANSFER_RETURN_STATUS.PENDING,
+                createdAt: new Date("2026-08-10T01:00:00.000Z"),
+              },
+              {
+                id: 33,
+                transferItemId: 21,
+                quantity: 2,
+                status: TRANSFER_RETURN_STATUS.CONFIRMED,
+                createdAt: new Date("2026-08-08T01:00:00.000Z"),
+              },
+            ],
+      },
+    ],
+  });
+
+  const unconfirmedPrisma = {
+    $transaction: async (cb) => cb(unconfirmedPrisma),
+    storeTransfer: {
+      findFirst: async () => mockTransfer(TRANSFER_OUTBOUND_STATUS.PENDING),
+    },
+  };
+  await assert.rejects(
+    deleteStoreTransferReturn(unconfirmedPrisma, { id: 8, role: 2, storeId: 2 }, 11, 31),
+    /未确认调出/,
+  );
+
+  const prisma = {
+    $transaction: async (cb) => cb(prisma),
+    storeTransfer: {
+      findFirst: async () => mockTransfer(TRANSFER_OUTBOUND_STATUS.CONFIRMED),
+      update: async () => mockTransfer(TRANSFER_OUTBOUND_STATUS.CONFIRMED),
+    },
+    storeTransferReturn: {
+      delete: async ({ where }) => {
+        deletedId = where.id;
+        return { id: where.id };
+      },
+    },
+    operationLog: { create: async ({ data }) => data },
+  };
+  const updated = await deleteStoreTransferReturn(
+    prisma,
+    { id: 8, role: 2, storeId: 2 },
+    11,
+    31,
+  );
+  assert.equal(deletedId, 31);
+  assert.ok(updated.permissions);
+  assert.equal(Array.isArray(updated.returnRecords), true);
+  assert.equal(updated.returnRecords.length, 1);
+  assert.equal(updated.items[0].returnedQuantity, 2);
+});
+
+test("listStoreTransfers supports both overdue and overdueOnly query flags", async () => {
+  const findManyArgs = [];
+  const prisma = {
+    storeTransfer: {
+      findMany: async (args) => {
+        findManyArgs.push(args);
+        return [];
+      },
+      count: async () => 0,
+    },
+  };
+  await listStoreTransfers(prisma, { role: 0 }, { overdueOnly: "1" });
+  const where = findManyArgs[0].where;
+  assert.ok(where.expectedReturnDate?.lt);
+  assert.deepEqual(where.status, { in: ACTIVE_TRANSFER_STATUSES });
+  assert.equal(where.outboundStatus, TRANSFER_OUTBOUND_STATUS.CONFIRMED);
 });

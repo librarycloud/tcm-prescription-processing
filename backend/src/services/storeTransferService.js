@@ -250,6 +250,7 @@ function scopedWhere(actor, query = {}) {
     });
   if (String(query.pendingConfirm || "") === "1") {
     conditions.push({
+      status: { in: ACTIVE_TRANSFER_STATUSES },
       OR: [
         { outboundStatus: OUTBOUND_STATUS.PENDING },
         { items: { some: { returns: { some: { status: RETURN_STATUS.PENDING } } } } }
@@ -278,7 +279,7 @@ function scopedWhere(actor, query = {}) {
     if (startDate) where.transferDate.gte = startDate;
     if (endDate) where.transferDate.lte = endDate;
   }
-  if (String(query.overdue || "") === "1") {
+  if (String(query.overdue || query.overdueOnly || "") === "1") {
     where.status = { in: ACTIVE_TRANSFER_STATUSES };
     where.outboundStatus = OUTBOUND_STATUS.CONFIRMED;
     where.expectedReturnDate = {
@@ -347,6 +348,7 @@ export async function getStoreTransferStats(prisma, actor, query = {}) {
     storeTransferRepository.count(prisma, {
       where: {
         AND: [scope],
+        status: { in: ACTIVE_TRANSFER_STATUSES },
         OR: [
           { outboundStatus: OUTBOUND_STATUS.PENDING },
           { items: { some: { returns: { some: { status: RETURN_STATUS.PENDING } } } } }
@@ -867,6 +869,8 @@ export async function deleteStoreTransferReturn(
       });
       if (!transfer) throw new AppError("调拨单不存在", 404);
       assertCanSubmitTransferReturn(actor, transfer);
+      if (transfer.outboundStatus !== OUTBOUND_STATUS.CONFIRMED)
+        throw new AppError("调出门店尚未确认调出，不能取消归还记录", 409);
       if (
         [TRANSFER_STATUS.RETURNED, TRANSFER_STATUS.CANCELLED].includes(
           transfer.status,
@@ -898,11 +902,12 @@ export async function deleteStoreTransferReturn(
         storeId: transfer.fromStoreId,
         description: `取消归还: ${item.itemName} ${returnRecord.quantity}${item.unit}`,
       });
-      return await storeTransferRepository.findFirst(tx, {
+      const updated = await storeTransferRepository.findFirst(tx, {
         where: { id: transfer.id },
         include: detailInclude(),
       });
+      return withComputed(updated, actor);
     },
-    { isolationLevel: "ReadCommitted" },
+    { isolationLevel: "Serializable" },
   );
 }

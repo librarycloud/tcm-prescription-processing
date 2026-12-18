@@ -1413,38 +1413,89 @@ export async function importHerbLocations(prisma, actor, storeIdValue, file) {
 export async function swapHerbLocations(prisma, actor, payload = {}) {
   const storeId = await resolveBusinessStoreId(prisma, actor, payload.storeId);
   const layout = await getStoreLayout(prisma, storeId);
-  const sourceCode = String(payload.sourceCode || "").trim();
-  const targetCode = String(payload.targetCode || "").trim();
-  if (!sourceCode || !targetCode) throw new AppError("请提供源位置和目标位置", 400);
-  if (sourceCode === targetCode) throw new AppError("源位置和目标位置不能相同", 400);
+  const rawSourceCode = String(payload.sourceCode || "").trim();
+  const rawTargetCode = String(payload.targetCode || "").trim();
+  if (!rawSourceCode || !rawTargetCode) {
+    throw new AppError("请提供源位置和目标位置", 400);
+  }
+  const sourceParsed = parseLocationCode(rawSourceCode, layout);
+  const targetParsed = parseLocationCode(rawTargetCode, layout);
+  if (sourceParsed.locationCode === targetParsed.locationCode) {
+    throw new AppError("源位置和目标位置不能相同", 400);
+  }
 
   return prisma.$transaction(async (tx) => {
-    const sourceResult = await findOrCreateLocation(tx, storeId, sourceCode, actor, layout);
-    const targetResult = await findOrCreateLocation(tx, storeId, targetCode, actor, layout);
-    
-    const sourceAssignments = await tx.herbLocationAssignment.findMany({ where: { locationId: sourceResult.location.id } });
-    const targetAssignments = await tx.herbLocationAssignment.findMany({ where: { locationId: targetResult.location.id } });
-    
-    await tx.herbLocationAssignment.deleteMany({ where: { locationId: { in: [sourceResult.location.id, targetResult.location.id] } } });
-    
+    const sourceResult = await findOrCreateLocation(
+      tx,
+      storeId,
+      sourceParsed.locationCode,
+      actor,
+      layout,
+    );
+    const targetResult = await findOrCreateLocation(
+      tx,
+      storeId,
+      targetParsed.locationCode,
+      actor,
+      layout,
+    );
+
+    const sourceAssignments = await tx.herbLocationAssignment.findMany({
+      where: { locationId: sourceResult.location.id },
+      orderBy: [{ slotNo: "asc" }, { id: "asc" }],
+    });
+    const targetAssignments = await tx.herbLocationAssignment.findMany({
+      where: { locationId: targetResult.location.id },
+      orderBy: [{ slotNo: "asc" }, { id: "asc" }],
+    });
+
+    if (!sourceAssignments.length && !targetAssignments.length) {
+      throw new AppError("源位置和目标位置均无药材", 400);
+    }
+
+    await tx.herbLocationAssignment.deleteMany({
+      where: {
+        locationId: { in: [sourceResult.location.id, targetResult.location.id] },
+      },
+    });
+
+    const actorId = Number(actor.id);
     for (const a of sourceAssignments) {
-      try {
-        await tx.herbLocationAssignment.create({ data: { locationId: targetResult.location.id, herbId: a.herbId, createdBy: Number(actor.id) } });
-      } catch (err) {}
+      await tx.herbLocationAssignment.create({
+        data: {
+          locationId: targetResult.location.id,
+          herbId: a.herbId,
+          slotNo: targetParsed.locationType === "D" ? (a.slotNo ?? null) : null,
+          createdBy: actorId,
+        },
+      });
     }
     for (const a of targetAssignments) {
-      try {
-        await tx.herbLocationAssignment.create({ data: { locationId: sourceResult.location.id, herbId: a.herbId, createdBy: Number(actor.id) } });
-      } catch (err) {}
+      await tx.herbLocationAssignment.create({
+        data: {
+          locationId: sourceResult.location.id,
+          herbId: a.herbId,
+          slotNo: sourceParsed.locationType === "D" ? (a.slotNo ?? null) : null,
+          createdBy: actorId,
+        },
+      });
     }
+
+    await removeEmptyDynamicLocation(tx, sourceResult.location);
+    await removeEmptyDynamicLocation(tx, targetResult.location);
 
     await recordOperation(tx, actor, {
       module: "herb-location",
       action: "swap",
-      targetId: 0,
+      targetId: sourceResult.location.id,
       storeId,
-      description: `交换位置 ${sourceCode} 和 ${targetCode} 的药材`,
+      description: `交换位置 ${sourceParsed.locationCode} 和 ${targetParsed.locationCode} 的药材`,
     });
-    return { success: true };
+    return {
+      sourceCode: sourceParsed.locationCode,
+      targetCode: targetParsed.locationCode,
+      movedFromSource: sourceAssignments.length,
+      movedFromTarget: targetAssignments.length,
+    };
   });
 }

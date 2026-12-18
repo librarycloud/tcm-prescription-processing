@@ -9,8 +9,10 @@ import {
   importHerbLocations,
   parseLocationCode,
   removeHerbLocationAssignment,
+  swapHerbLocations,
   updateHerbLocationAssignment,
 } from "../src/services/herbLocationService.js";
+import { swapHerbLocationsController } from "../src/controllers/herbLocationController.js";
 
 async function workbookBuffer(headers, rows) {
   const workbook = new ExcelJS.Workbook();
@@ -669,4 +671,140 @@ test("batch location import swaps drawer slot numbers atomically", async () => {
     { where: { id: 30 }, data: { slotNo: 2 } },
     { where: { id: 31 }, data: { slotNo: 1 } },
   ]);
+});
+
+test("swapHerbLocations preserves slotNo, cleans empty dynamic locations, and rejects canonical self-swap", async () => {
+  const layout = {
+    drawerUnitCount: 5,
+    drawerLayerCount: 8,
+    drawerLayerColumns: "[6,6,6,6,6,6,6,3]",
+    drawerTopColumnCount: 6,
+    bigCabinetUnitCount: 5,
+    bigCabinetLayerCount: 2,
+  };
+  const locations = new Map([
+    ["G-1-1", { id: 101, storeId: 7, locationCode: "G-1-1", locationType: "G" }],
+    ["D-1-1-1", { id: 102, storeId: 7, locationCode: "D-1-1-1", locationType: "D" }],
+    ["D-1-1-2", { id: 103, storeId: 7, locationCode: "D-1-1-2", locationType: "D" }],
+  ]);
+  const assignmentsByLoc = new Map([
+    [101, [{ id: 1, locationId: 101, herbId: 501, slotNo: null }]],
+    [
+      102,
+      [
+        { id: 2, locationId: 102, herbId: 502, slotNo: 1 },
+        { id: 3, locationId: 102, herbId: 503, slotNo: 2 },
+      ],
+    ],
+    [103, [{ id: 4, locationId: 103, herbId: 504, slotNo: 1 }]],
+  ]);
+  const createdAssignments = [];
+  const deletedLocations = [];
+  const tx = {
+    herbLocation: {
+      findUnique: async ({ where }) =>
+        locations.get(where.storeId_locationCode.locationCode) || null,
+      create: async ({ data }) => {
+        const created = { id: 199, ...data };
+        locations.set(data.locationCode, created);
+        return created;
+      },
+      deleteMany: async ({ where }) => {
+        deletedLocations.push(where.id);
+        return { count: 0 };
+      },
+    },
+    herbLocationAssignment: {
+      findMany: async ({ where }) => assignmentsByLoc.get(where.locationId) || [],
+      deleteMany: async ({ where }) => {
+        for (const id of where.locationId.in) assignmentsByLoc.set(id, []);
+        return { count: 3 };
+      },
+      create: async ({ data }) => {
+        createdAssignments.push(data);
+        const list = assignmentsByLoc.get(data.locationId) || [];
+        list.push({ id: createdAssignments.length + 10, ...data });
+        assignmentsByLoc.set(data.locationId, list);
+        return data;
+      },
+    },
+    operationLog: { create: async () => ({ id: 1 }) },
+  };
+  const prisma = {
+    store: {
+      findUnique: async () => ({ id: 7, status: 1, deletedAt: null }),
+      findFirst: async () => layout,
+    },
+    $transaction: async (cb) => cb(tx),
+  };
+  const actor = { id: 10, role: 2, storeId: 7 };
+
+  await assert.rejects(
+    swapHerbLocations(prisma, actor, { sourceCode: "D-1-1-1", targetCode: "1-1-1" }),
+    /源位置和目标位置不能相同/,
+  );
+
+  const drawerResult = await swapHerbLocations(prisma, actor, {
+    sourceCode: "1-1-1",
+    targetCode: "1-1-2",
+  });
+  assert.deepEqual(drawerResult, {
+    sourceCode: "D-1-1-1",
+    targetCode: "D-1-1-2",
+    movedFromSource: 2,
+    movedFromTarget: 1,
+  });
+  assert.deepEqual(
+    createdAssignments.map((a) => ({
+      locationId: a.locationId,
+      herbId: a.herbId,
+      slotNo: a.slotNo,
+    })),
+    [
+      { locationId: 103, herbId: 502, slotNo: 1 },
+      { locationId: 103, herbId: 503, slotNo: 2 },
+      { locationId: 102, herbId: 504, slotNo: 1 },
+    ],
+  );
+
+  createdAssignments.length = 0;
+  const result = await swapHerbLocations(prisma, actor, {
+    sourceCode: "g11",
+    targetCode: "1-1-1",
+  });
+  assert.deepEqual(result, {
+    sourceCode: "G-1-1",
+    targetCode: "D-1-1-1",
+    movedFromSource: 1,
+    movedFromTarget: 1,
+  });
+  assert.deepEqual(
+    createdAssignments.map((a) => ({
+      locationId: a.locationId,
+      herbId: a.herbId,
+      slotNo: a.slotNo,
+    })),
+    [
+      { locationId: 102, herbId: 501, slotNo: null },
+      { locationId: 101, herbId: 504, slotNo: null },
+    ],
+  );
+  assert.deepEqual(deletedLocations, [101]);
+
+  let sentPayload = null;
+  await swapHerbLocationsController(
+    {
+      server: { prisma },
+      user: actor,
+      body: { sourceCode: "G-1-1", targetCode: "D-1-1-1" },
+    },
+    {
+      send(body) {
+        sentPayload = body;
+      },
+    },
+  );
+  assert.equal(sentPayload.code, 0);
+  assert.equal(sentPayload.message, "位置已交换");
+  assert.equal(sentPayload.data.sourceCode, "G-1-1");
 });
