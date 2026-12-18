@@ -17,6 +17,7 @@ import {
   updateProcessingPlan,
 } from "../services/processingPlanService.js";
 import { AppError } from "../utils/appError.js";
+import { PROCESSING_PHOTO_MAX_SIZE } from "../constants/processingWorkflow.js";
 import {
   completeDispensing,
   createManualEquipmentUsage,
@@ -217,7 +218,9 @@ export async function completeDispensingController(request, reply) {
   let fileData = {};
   
   if (request.isMultipart()) {
-    const file = await request.file();
+    const file = await request.file({
+      limits: { fileSize: PROCESSING_PHOTO_MAX_SIZE },
+    });
     if (!file) throw new AppError("请选择调配完成照片", 400);
     let buffer;
     try {
@@ -237,9 +240,9 @@ export async function completeDispensingController(request, reply) {
     if (!body.storagePath) throw new AppError("请提供调配完成照片路径", 400);
     fileData = {
       storagePath: body.storagePath,
-      filename: body.filename || 'dispensing.jpg',
-      mimetype: body.mimetype || body.mimeType || 'image/jpeg',
-      size: body.size || 0,
+      filename: body.filename || "dispensing.jpg",
+      mimetype: body.mimetype || body.mimeType,
+      size: body.size,
     };
   }
 
@@ -270,9 +273,12 @@ export async function photoController(request, reply) {
       return reply.status(404).send({ message: "照片文件不在本地，且未正确配置云存储" });
     }
   }
+  const contentLength = Buffer.isBuffer(photo.data)
+    ? photo.data.length
+    : Number(photo.fileSize || 0);
   return reply
     .header("Content-Type", photo.mimeType)
-    .header("Content-Length", photo.fileSize)
+    .header("Content-Length", contentLength)
     .header("Cache-Control", "private, no-store")
     .send(photo.data);
 }

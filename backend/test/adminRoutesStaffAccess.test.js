@@ -76,6 +76,7 @@ test('admin route registration only admits staff to explicitly marked routes', a
     ['POST', '/admin/prescriptions'],
     ['POST', '/admin/yd-goods-check'],
     ['POST', '/admin/yd-goods-check/1/finish'],
+    ['POST', '/admin/yd-goods-check/items/review-batch'],
     ['POST', '/admin/yd-goods-check/items/1/review'],
     ['PUT', '/admin/herb-locations/herbs/1'],
     ['DELETE', '/admin/herb-locations/assignments/1'],
@@ -92,6 +93,29 @@ test('admin route registration only admits staff to explicitly marked routes', a
     headers: { authorization: `Bearer ${token}` },
   });
   assert.notEqual(locationUpdate.statusCode, 403, 'staff should be able to update an unreviewed count location');
+
+  for (const [method, url] of [
+    ['POST', '/admin/processing-plans/1/transition'],
+    ['POST', '/admin/processing-plans/1/delay'],
+    ['POST', '/admin/processing-plans/1/receive-notice'],
+    ['POST', '/admin/processing-plans/1/generate-package'],
+    ['POST', '/admin/processing-plans/1/equipment-usages/1/fault-transfer'],
+  ]) {
+    const response = await app.inject({
+      method, url, headers: { authorization: `Bearer ${token}` },
+    });
+    assert.notEqual(response.statusCode, 403, `${method} ${url} should permit staff workbench execution`);
+  }
+
+  for (const [method, url] of [
+    ['DELETE', '/admin/processing-plans/1'],
+    ['POST', '/admin/processing-plans/batch'],
+  ]) {
+    const response = await app.inject({
+      method, url, headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(response.statusCode, 403, `${method} ${url} should reject staff access`);
+  }
 
   await app.close();
 });

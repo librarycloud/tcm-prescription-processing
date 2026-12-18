@@ -37,19 +37,52 @@ const scope = (actor, requestedStoreId) => ({
   deletedAt: null,
 });
 
+const SHANGHAI_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function shanghaiDateString(value = new Date()) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return SHANGHAI_FORMATTER.format(date);
+}
+
+function parseShanghaiDate(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return new Date(`${trimmed}T00:00:00+08:00`);
+    }
+  }
+  return new Date(value);
+}
+
+function requirePositiveInt(value, label = "参数") {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new AppError(`${label}不正确`, 400);
+  }
+  return parsed;
+}
+
 function dayRange(value = new Date()) {
-  const start = new Date(value);
+  const ymd =
+    typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())
+      ? value.trim()
+      : shanghaiDateString(value);
+  if (!ymd) throw new AppError("日期格式不正确", 400);
+  const start = new Date(`${ymd}T00:00:00+08:00`);
   if (Number.isNaN(start.getTime())) throw new AppError("日期格式不正确", 400);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 1);
-  return { start, end };
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  return { start, end, ymd };
 }
 
 function nextDay(value, days = 1) {
-  const date = new Date(value);
-  date.setDate(date.getDate() + days);
-  return date;
+  const { start } = dayRange(value);
+  return new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
 }
 
 function include() {
@@ -63,6 +96,7 @@ function include() {
         id: true,
         pickupCode: true,
         status: true,
+        deletedAt: true,
         receiverName: true,
         receiverPhone: true,
       },
@@ -72,7 +106,7 @@ function include() {
 
 function dateOrNull(value, label) {
   if (!value) return null;
-  const date = new Date(value);
+  const date = parseShanghaiDate(value);
   if (Number.isNaN(date.getTime()))
     throw new AppError(`${label}格式不正确`, 400);
   return date;
@@ -119,15 +153,23 @@ async function normalizeNotifyType(prisma, value) {
 }
 
 async function getPlan(prisma, actor, id) {
+  const planId = requirePositiveInt(id, "加工计划ID");
   const item = await processingPlanRepository.findFirst(prisma, {
-    where: { id: Number(id), ...scope(actor) },
+    where: { id: planId, ...scope(actor) },
     include: include(),
   });
   if (!item) throw new AppError("加工计划不存在", 404);
   return item;
 }
 
-async function normalize(prisma, actor, payload, current = null) {
+async function normalize(prisma, actor, payload, current = null, prefetched = null) {
+  if (
+    current &&
+    payload.prescriptionId !== undefined &&
+    Number(payload.prescriptionId) !== current.prescriptionId
+  ) {
+    throw new AppError("不能修改加工计划关联的处方", 400);
+  }
   const prescriptionId = Number(
     payload.prescriptionId ?? current?.prescriptionId,
   );
@@ -139,19 +181,32 @@ async function normalize(prisma, actor, payload, current = null) {
     throw new AppError("请选择加工类型", 400);
   if (!Number.isInteger(totalDose) || totalDose <= 0)
     throw new AppError("总剂量必须为正整数", 400);
-  const prescription = await prescriptionRepository.findFirst(prisma, {
-    where: { id: prescriptionId, ...scope(actor) },
-  });
-  if (!prescription || prescription.status === PRESCRIPTION_STATUS.CANCELLED)
+  const isCancelling =
+    current && Number(payload.status) === PLAN_STATUS.CANCELLED;
+  const prescription =
+    prefetched?.prescription && prefetched.prescription.id === prescriptionId
+      ? prefetched.prescription
+      : await prescriptionRepository.findFirst(prisma, {
+          where: { id: prescriptionId, ...scope(actor) },
+        });
+  if (!prescription || (!isCancelling && prescription.status === PRESCRIPTION_STATUS.CANCELLED))
     throw new AppError("处方不存在或已取消", 400);
-  const processType = await prisma.dictionary.findFirst({
-    where: {
-      id: processTypeId,
-      type: DICTIONARY_TYPES.PROCESS_TYPE,
-      status: RECORD_STATUS.ENABLED,
-      deletedAt: null,
-    },
-  });
+  let processType =
+    prefetched?.processTypesById?.get(processTypeId) || null;
+  if (!processType) {
+    processType = await prisma.dictionary.findFirst({
+      where: {
+        id: processTypeId,
+        type: DICTIONARY_TYPES.PROCESS_TYPE,
+        ...(current && processTypeId === current.processTypeId
+          ? {}
+          : { status: RECORD_STATUS.ENABLED, deletedAt: null }),
+      },
+    });
+    if (processType && prefetched?.processTypesById) {
+      prefetched.processTypesById.set(processTypeId, processType);
+    }
+  }
   if (!processType) throw new AppError("加工类型不存在或已停用", 400);
   const isDecoction =
     processType.code === PROCESS_TYPE_CODES.DECOCTION ||
@@ -194,10 +249,15 @@ async function normalize(prisma, actor, payload, current = null) {
   );
   if (!Object.values(PRIORITY).includes(priority))
     throw new AppError("优先级不正确", 400);
-  const notifyType = await normalizeNotifyType(
-    prisma,
-    payload.notifyType ?? current?.notifyType,
-  );
+  const requestedNotifyType = payload.notifyType ?? current?.notifyType;
+  const notifyTypeKey = requestedNotifyType ?? "__NONE__";
+  let notifyType = prefetched?.notifyTypesByKey?.get(notifyTypeKey);
+  if (!notifyType) {
+    notifyType = await normalizeNotifyType(prisma, requestedNotifyType);
+    if (prefetched?.notifyTypesByKey) {
+      prefetched.notifyTypesByKey.set(notifyTypeKey, notifyType);
+    }
+  }
   const notifyStatus = Number(
     payload.notifyStatus ?? current?.notifyStatus ?? NOTIFY_STATUS.PENDING,
   );
@@ -271,11 +331,24 @@ export async function listProcessingPlans(prisma, actor, query = {}) {
       throw new AppError("计划类型不正确", 400);
     where.scheduleType = scheduleType;
   }
-  if (query.prescriptionId) where.prescriptionId = Number(query.prescriptionId);
-  if (query.processTypeId) where.processTypeId = Number(query.processTypeId);
-  if (query.doctorId) where.prescription = { doctorId: Number(query.doctorId) };
-  if (query.priority !== undefined && query.priority !== "")
-    where.priority = Number(query.priority);
+  if (query.prescriptionId !== undefined && query.prescriptionId !== "") {
+    where.prescriptionId = requirePositiveInt(query.prescriptionId, "处方ID");
+  }
+  if (query.processTypeId !== undefined && query.processTypeId !== "") {
+    where.processTypeId = requirePositiveInt(query.processTypeId, "加工类型ID");
+  }
+  if (query.doctorId !== undefined && query.doctorId !== "") {
+    where.prescription = {
+      doctorId: requirePositiveInt(query.doctorId, "医生ID"),
+    };
+  }
+  if (query.priority !== undefined && query.priority !== "") {
+    const priority = Number(query.priority);
+    if (!Object.values(PRIORITY).includes(priority)) {
+      throw new AppError("优先级不正确", 400);
+    }
+    where.priority = priority;
+  }
   const view = String(query.view || "").toLowerCase();
   if (["today", "today-all"].includes(view)) {
     const { start, end } = dayRange();
@@ -374,37 +447,62 @@ export async function listProcessingPlans(prisma, actor, query = {}) {
   };
 }
 
-async function assignScheduledQueueOrder(prisma, actor, data, excludedPlanId = null) {
-  const { start, end } = dayRange(data.processDate);
-  const queueScope = {
+async function assignScheduledQueueOrder(
+  prisma,
+  actor,
+  data,
+  excludedPlanId = null,
+  prefetched = null,
+) {
+  const { start, end, ymd } = dayRange(data.processDate);
+  const dayKey = `${data.storeId}:${ymd}`;
+  if (prefetched?.nextQueueOrderByDay?.has(dayKey)) {
+    const nextOrder = prefetched.nextQueueOrderByDay.get(dayKey);
+    data.queueOrder = nextOrder;
+    prefetched.nextQueueOrderByDay.set(dayKey, nextOrder + 1);
+    return;
+  }
+
+  const activeScope = {
     storeId: data.storeId,
     scheduleType: SCHEDULE_TYPES.DATE,
     processDate: { gte: start, lt: end },
+    status: { in: [PLAN_STATUS.WAITING, PLAN_STATUS.PROCESSING] },
     deletedAt: null,
     ...(excludedPlanId ? { id: { not: Number(excludedPlanId) } } : {}),
   };
   const latest = await processingPlanRepository.findFirst(prisma, {
-    where: { ...queueScope, queueOrder: { not: null } },
+    where: { ...activeScope, queueOrder: { not: null } },
     orderBy: { queueOrder: "desc" },
     select: { queueOrder: true },
   });
   if (Number(latest?.queueOrder) > 0) {
     data.queueOrder = Number(latest.queueOrder) + 1;
+    if (prefetched?.nextQueueOrderByDay) {
+      prefetched.nextQueueOrderByDay.set(dayKey, data.queueOrder + 1);
+    }
     return;
   }
 
-  const activeScope = {
-    ...queueScope,
-    status: { in: [PLAN_STATUS.WAITING, PLAN_STATUS.PROCESSING] },
-  };
   const aheadCount = await processingPlanRepository.count(prisma, {
     where: { ...activeScope, priority: { gte: data.priority } },
   });
   data.queueOrder = aheadCount + 1;
-  await processingPlanRepository.updateMany(prisma, {
-    where: { ...activeScope, queueOrder: { gte: data.queueOrder } },
-    data: { queueOrder: { increment: 1 }, updatedBy: Number(actor.id) },
-  });
+  if (typeof processingPlanRepository.updateMany === "function") {
+    await processingPlanRepository.updateMany(prisma, {
+      where: { ...activeScope, queueOrder: { gte: data.queueOrder } },
+      data: { queueOrder: { increment: 1 }, updatedBy: Number(actor.id) },
+    });
+  }
+  if (prefetched?.nextQueueOrderByDay) {
+    const maxOrderRes = await processingPlanRepository.findFirst(prisma, {
+      where: { ...activeScope, queueOrder: { not: null } },
+      orderBy: { queueOrder: "desc" },
+      select: { queueOrder: true },
+    });
+    const currentMax = Math.max(Number(maxOrderRes?.queueOrder || 0), data.queueOrder);
+    prefetched.nextQueueOrderByDay.set(dayKey, currentMax + 1);
+  }
 }
 
 function isSameProcessingDay(left, right) {
@@ -413,25 +511,30 @@ function isSameProcessingDay(left, right) {
 }
 
 export async function createProcessingPlanRecord(prisma, actor, payload, options = {}) {
-  const data = await normalize(prisma, actor, payload);
+  const prefetched = options.prefetched || null;
+  const data = await normalize(prisma, actor, payload, null, prefetched);
   const batchNo = Number(payload.batchNo);
   if (!Number.isInteger(batchNo) || batchNo <= 0)
     throw new AppError("批次号必须为正整数", 400);
-  const existing = await processingPlanRepository.findFirst(prisma, {
-    where: { prescriptionId: data.prescriptionId, batchNo },
-    select: {
-      id: true,
-      deletedAt: true,
-      pickupCode: true,
-      planCode: true,
-      scanToken: true,
-    },
-  });
+  const existing = prefetched?.existingByBatchNo
+    ? prefetched.existingByBatchNo.get(batchNo) || null
+    : await processingPlanRepository.findFirst(prisma, {
+        where: { prescriptionId: data.prescriptionId, batchNo },
+        select: {
+          id: true,
+          deletedAt: true,
+          pickupCode: true,
+          planCode: true,
+          scanToken: true,
+        },
+      });
   if (existing && !existing.deletedAt)
     throw new AppError("该处方批次号已存在", 409);
 
   data.batchNo = batchNo;
   data.status = PLAN_STATUS.WAITING;
+  data.startDate = null;
+  data.finishDate = null;
   data.pickupCode = existing?.pickupCode || await generateUniquePickupCode(prisma);
   const identity = existing?.planCode && existing?.scanToken
     ? { planCode: existing.planCode, scanToken: existing.scanToken }
@@ -442,7 +545,7 @@ export async function createProcessingPlanRecord(prisma, actor, payload, options
   data.dispensingCompletedAt = null;
   data.dispensingCompletedBy = null;
   if (data.scheduleType === SCHEDULE_TYPES.DATE) {
-    await assignScheduledQueueOrder(prisma, actor, data);
+    await assignScheduledQueueOrder(prisma, actor, data, null, prefetched);
   } else {
     data.queueOrder = null;
   }
@@ -533,16 +636,33 @@ export async function createProcessingPlanBatch(prisma, actor, payload = {}) {
       where: {
         prescriptionId: prescription.id,
         batchNo: { in: batchNos },
-        deletedAt: null,
       },
-      select: { batchNo: true },
+      select: {
+        id: true,
+        batchNo: true,
+        deletedAt: true,
+        pickupCode: true,
+        planCode: true,
+        scanToken: true,
+      },
     });
-    if (existingPlans.length) {
-      const duplicated = existingPlans
+    const activeExisting = existingPlans.filter((item) => !item.deletedAt);
+    if (activeExisting.length) {
+      const duplicated = activeExisting
         .map((item) => `第 ${item.batchNo} 批`)
         .join("、");
       throw new AppError(`${duplicated} 已存在，请调整批次号`, 409);
     }
+
+    const prefetched = {
+      prescription,
+      processTypesById: new Map(),
+      notifyTypesByKey: new Map(),
+      nextQueueOrderByDay: new Map(),
+      existingByBatchNo: new Map(
+        existingPlans.map((item) => [item.batchNo, item]),
+      ),
+    };
 
     const createdPlans = [];
     for (const plan of plans) {
@@ -554,6 +674,7 @@ export async function createProcessingPlanBatch(prisma, actor, payload = {}) {
           description: `批量新增加工计划：第 ${Number(plan.batchNo)} 批，${Number(
             plan.totalDose,
           )} 剂`,
+          prefetched,
         },
       );
       createdPlans.push(created);
@@ -647,8 +768,13 @@ export async function updateProcessingPlan(prisma, actor, id, payload) {
       expressAddress,
       updatedBy: Number(actor.id),
     };
+    const canUpdateLinkedPackage =
+      current.package?.id &&
+      !current.package.deletedAt &&
+      Number(current.package.status ?? 0) === 0;
     const updated =
-      (payload.pickupMethod !== undefined || payload.expressAddress !== undefined) && current.package?.id
+      (payload.pickupMethod !== undefined || payload.expressAddress !== undefined) &&
+      canUpdateLinkedPackage
         ? await prisma.$transaction(async (tx) => {
             const plan = await processingPlanRepository.update(tx, {
               where: { id: current.id },
@@ -757,6 +883,19 @@ export async function updateProcessingPlan(prisma, actor, id, payload) {
     const batchNo = Number(payload.batchNo);
     if (!Number.isInteger(batchNo) || batchNo <= 0)
       throw new AppError("批次号必须为正整数", 400);
+    if (batchNo !== current.batchNo) {
+      const duplicateBatch = await processingPlanRepository.findFirst(prisma, {
+        where: {
+          prescriptionId: current.prescriptionId,
+          batchNo,
+          id: { not: current.id },
+        },
+        select: { id: true, deletedAt: true },
+      });
+      if (duplicateBatch) {
+        throw new AppError("该处方批次号已存在", 409);
+      }
+    }
     data.batchNo = batchNo;
   }
   const requestedStatus =
@@ -791,11 +930,19 @@ export async function updateProcessingPlan(prisma, actor, id, payload) {
     }
   }
   data.updatedBy = Number(actor.id);
-  const updated = await processingPlanRepository.update(prisma, {
-    where: { id: current.id },
-    data,
-    include: include(),
-  });
+  let updated;
+  try {
+    updated = await processingPlanRepository.update(prisma, {
+      where: { id: current.id },
+      data,
+      include: include(),
+    });
+  } catch (error) {
+    if (error?.code === "P2002") {
+      throw new AppError("该处方批次号或唯一编码已存在", 409);
+    }
+    throw error;
+  }
   if (requestedStatus === PLAN_STATUS.CANCELLED) {
     await syncPrescriptionStatus(prisma, updated.prescriptionId, actor.id);
   }
@@ -860,7 +1007,13 @@ function processingPackageItemName(plan) {
   return parts.join(" ");
 }
 
-async function createPackageForPlan(prisma, actor, plan, packageRemark) {
+async function createPackageForPlan(
+  prisma,
+  actor,
+  plan,
+  packageRemark,
+  precomputedPasswordHash = null,
+) {
   const existingPackage = await packageRepository.findUnique(prisma, {
     where: { processingPlanId: plan.id },
     select: { id: true },
@@ -870,23 +1023,35 @@ async function createPackageForPlan(prisma, actor, plan, packageRemark) {
   const prescription = plan.prescription;
   const normalizedPhone = normalizeOptionalPhone(prescription.phone);
   if (normalizedPhone) {
-    await prisma.user.upsert({
-      where: { phone: normalizedPhone },
-      update: {},
-      create: {
-        username: null,
-        phone: normalizedPhone,
-        password: await bcrypt.hash(
+    const existingUser =
+      typeof prisma.user?.findUnique === "function"
+        ? await prisma.user.findUnique({
+            where: { phone: normalizedPhone },
+            select: { id: true },
+          })
+        : null;
+    if (!existingUser) {
+      const passwordHash =
+        precomputedPasswordHash ||
+        (await bcrypt.hash(
           `processing-package:${normalizedPhone}:${Date.now()}`,
           10,
-        ),
-        status: RECORD_STATUS.ENABLED,
-        name: prescription.customerName,
-        createdBy: actor.id,
-        updatedBy: actor.id,
-      },
-      select: { id: true },
-    });
+        ));
+      await prisma.user.upsert({
+        where: { phone: normalizedPhone },
+        update: {},
+        create: {
+          username: null,
+          phone: normalizedPhone,
+          password: passwordHash,
+          status: RECORD_STATUS.ENABLED,
+          name: prescription.customerName,
+          createdBy: actor.id,
+          updatedBy: actor.id,
+        },
+        select: { id: true },
+      });
+    }
   }
 
   const pickupCode = plan.pickupCode || await generateUniquePickupCode(prisma);
@@ -911,6 +1076,12 @@ async function createPackageForPlan(prisma, actor, plan, packageRemark) {
   });
 }
 
+function isUniqueTarget(error, field) {
+  const target = error?.meta?.target;
+  if (Array.isArray(target)) return target.some((item) => String(item).includes(field));
+  return String(target || "").includes(field);
+}
+
 async function finishProcessingPlan(
   prisma,
   actor,
@@ -918,14 +1089,49 @@ async function finishProcessingPlan(
   data,
   shouldCreatePackage,
 ) {
+  let precomputedPasswordHash = null;
+  if (shouldCreatePackage && current.prescription?.phone) {
+    const normalizedPhone = normalizeOptionalPhone(current.prescription.phone);
+    if (normalizedPhone && typeof prisma.user?.findUnique === "function") {
+      const existingUser = await prisma.user.findUnique({
+        where: { phone: normalizedPhone },
+        select: { id: true },
+      });
+      if (!existingUser) {
+        precomputedPasswordHash = await bcrypt.hash(
+          `processing-package:${normalizedPhone}:${Date.now()}`,
+          10,
+        );
+      }
+    }
+  }
+
   try {
     const result = await prisma.$transaction(async (tx) => {
-      const completedPlan = { ...current, ...data };
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+      }
+      const fresh = await processingPlanRepository.findFirst(tx, {
+        where: { id: current.id, deletedAt: null },
+        include: include(),
+      });
+      if (!fresh || fresh.status !== PLAN_STATUS.PROCESSING) {
+        throw new AppError("加工计划状态已变化，请刷新后重试", 409);
+      }
+      await assertProcessingWorkflowComplete(tx, fresh);
+
+      const completedPlan = { ...fresh, ...data };
       const pkg = shouldCreatePackage
-        ? await createPackageForPlan(tx, actor, completedPlan)
+        ? await createPackageForPlan(
+            tx,
+            actor,
+            completedPlan,
+            undefined,
+            precomputedPasswordHash,
+          )
         : null;
       const updated = await processingPlanRepository.update(tx, {
-        where: { id: current.id },
+        where: { id: fresh.id },
         data: {
           ...data,
           status: shouldCreatePackage
@@ -944,14 +1150,14 @@ async function finishProcessingPlan(
         action: "finish",
         targetId: updated.id,
         storeId: updated.storeId,
-        description: describeChanges(current, updated, [
+        description: describeChanges(fresh, updated, [
           {
             key: "status",
             label: "状态",
             values: {
-              PROCESSING: "加工中",
-              FINISHED: "加工完成",
-              READY_PICKUP: "待领取",
+              [PLAN_STATUS.PROCESSING]: "加工中",
+              [PLAN_STATUS.FINISHED]: "加工完成",
+              [PLAN_STATUS.READY_PICKUP]: "待领取",
             },
           },
           { key: "takenDose", label: "已加工剂数" },
@@ -980,8 +1186,15 @@ async function finishProcessingPlan(
     // 通知门店其他人员：加工已完成
     return result;
   } catch (error) {
-    if (error?.code === "P2002")
+    if (error?.code === "P2002") {
+      if (isUniqueTarget(error, "pickup")) {
+        throw new AppError("取件码冲突，请重试", 409);
+      }
+      if (isUniqueTarget(error, "batch")) {
+        throw new AppError("该处方批次号已存在", 409);
+      }
       throw new AppError("该加工计划已生成包裹", 409);
+    }
     throw error;
   }
 }
@@ -991,12 +1204,45 @@ export async function generateProcessingPlanPackage(prisma, actor, id, payload =
   if (current.status !== PLAN_STATUS.FINISHED)
     throw new AppError("仅已完成且未生成包裹的加工计划可生成包裹", 409);
 
+  let precomputedPasswordHash = null;
+  if (current.prescription?.phone && typeof prisma.user?.findUnique === "function") {
+    const normalizedPhone = normalizeOptionalPhone(current.prescription.phone);
+    if (normalizedPhone) {
+      const existingUser = await prisma.user.findUnique({
+        where: { phone: normalizedPhone },
+        select: { id: true },
+      });
+      if (!existingUser) {
+        precomputedPasswordHash = await bcrypt.hash(
+          `processing-package:${normalizedPhone}:${Date.now()}`,
+          10,
+        );
+      }
+    }
+  }
+
   try {
     return await prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+      }
+      const fresh = await processingPlanRepository.findFirst(tx, {
+        where: { id: current.id, deletedAt: null },
+        include: include(),
+      });
+      if (!fresh || fresh.status !== PLAN_STATUS.FINISHED) {
+        throw new AppError("仅已完成且未生成包裹的加工计划可生成包裹", 409);
+      }
       const packageRemark = payload.itemInfo !== undefined ? payload.itemInfo : payload.remark;
-      const pkg = await createPackageForPlan(tx, actor, current, packageRemark);
+      const pkg = await createPackageForPlan(
+        tx,
+        actor,
+        fresh,
+        packageRemark,
+        precomputedPasswordHash,
+      );
       const updated = await processingPlanRepository.update(tx, {
-        where: { id: current.id },
+        where: { id: fresh.id },
         data: {
           status: PLAN_STATUS.READY_PICKUP,
           updatedBy: Number(actor.id),
@@ -1021,8 +1267,12 @@ export async function generateProcessingPlanPackage(prisma, actor, id, payload =
       return updated;
     });
   } catch (error) {
-    if (error?.code === "P2002")
+    if (error?.code === "P2002") {
+      if (isUniqueTarget(error, "pickup")) {
+        throw new AppError("取件码冲突，请重试", 409);
+      }
       throw new AppError("该加工计划已生成包裹", 409);
+    }
     throw error;
   }
 }
@@ -1031,21 +1281,45 @@ export async function deleteProcessingPlan(prisma, actor, id) {
   const current = await getPlan(prisma, actor, id);
   if (current.status !== PLAN_STATUS.WAITING)
     throw new AppError("仅待加工计划可删除", 409);
-  await processingPlanRepository.update(prisma, {
-    where: { id: current.id },
-    data: {
-      deletedAt: new Date(),
-      deletedBy: actor.id,
-      updatedBy: actor.id,
-    },
-  });
-  await syncPrescriptionStatus(prisma, current.prescriptionId, actor.id);
-  await recordOperation(prisma, actor, {
-    module: "processing",
-    action: "delete",
-    targetId: current.id,
-    storeId: current.storeId,
-    description: "删除加工计划",
+  const runTx =
+    typeof prisma.$transaction === "function"
+      ? (fn) => prisma.$transaction(fn)
+      : (fn) => fn(prisma);
+  await runTx(async (tx) => {
+    if (typeof tx.processingPlan?.updateMany === "function") {
+      const result = await processingPlanRepository.updateMany(tx, {
+        where: {
+          id: current.id,
+          status: PLAN_STATUS.WAITING,
+          deletedAt: null,
+        },
+        data: {
+          deletedAt: new Date(),
+          deletedBy: actor.id,
+          updatedBy: actor.id,
+        },
+      });
+      if (result.count !== 1) {
+        throw new AppError("加工计划状态已变化，请刷新后重试", 409);
+      }
+    } else {
+      await processingPlanRepository.update(tx, {
+        where: { id: current.id },
+        data: {
+          deletedAt: new Date(),
+          deletedBy: actor.id,
+          updatedBy: actor.id,
+        },
+      });
+    }
+    await syncPrescriptionStatus(tx, current.prescriptionId, actor.id);
+    await recordOperation(tx, actor, {
+      module: "processing",
+      action: "delete",
+      targetId: current.id,
+      storeId: current.storeId,
+      description: "删除加工计划",
+    });
   });
   return { id: current.id };
 }
@@ -1056,35 +1330,48 @@ export async function reorderPrescriptionPlans(
   prescriptionIdValue,
   payload = {},
 ) {
-  const prescription = await getPrescriptionForPlanOrder(
-    prisma,
-    actor,
-    prescriptionIdValue,
-  );
-  const ids = Array.isArray(payload.ids)
+  const prescriptionId = requirePositiveInt(prescriptionIdValue, "处方ID");
+  const rawIds = Array.isArray(payload.ids)
     ? payload.ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)
     : [];
-  const currentIds = prescription.plans.map((plan) => plan.id);
-  if (
-    ids.length !== currentIds.length ||
-    new Set(ids).size !== ids.length ||
-    ids.some((id) => !currentIds.includes(id))
-  ) {
-    throw new AppError("加工批次顺序数据不完整", 400);
-  }
 
   await prisma.$transaction(async (tx) => {
+    if (typeof tx.$queryRaw === "function") {
+      await tx.$queryRaw`SELECT id FROM prescriptions WHERE id = ${prescriptionId} FOR UPDATE`;
+    }
+    const prescription = await getPrescriptionForPlanOrder(
+      tx,
+      actor,
+      prescriptionId,
+    );
+    const currentIds = prescription.plans.map((plan) => plan.id);
+    if (
+      rawIds.length !== currentIds.length ||
+      new Set(rawIds).size !== rawIds.length ||
+      rawIds.some((id) => !currentIds.includes(id))
+    ) {
+      throw new AppError("加工批次顺序数据不完整", 400);
+    }
+
     const allPlans = await processingPlanRepository.findMany(tx, {
       where: { prescriptionId: prescription.id },
-      select: { id: true },
+      select: { id: true, batchNo: true, deletedAt: true },
     });
-    for (const plan of allPlans) {
+    const activeIdSet = new Set(rawIds);
+    const plansToShift = allPlans.filter(
+      (plan) =>
+        activeIdSet.has(plan.id) ||
+        (plan.deletedAt !== null &&
+          (plan.batchNo === undefined ||
+            (plan.batchNo > 0 && plan.batchNo <= rawIds.length))),
+    );
+    for (const plan of plansToShift) {
       await processingPlanRepository.update(tx, {
         where: { id: plan.id },
         data: { batchNo: -plan.id, updatedBy: Number(actor.id) },
       });
     }
-    for (const [index, id] of ids.entries()) {
+    for (const [index, id] of rawIds.entries()) {
       await processingPlanRepository.update(tx, {
         where: { id },
         data: { batchNo: index + 1, updatedBy: Number(actor.id) },
@@ -1098,12 +1385,13 @@ export async function reorderPrescriptionPlans(
       description: "调整处方加工批次顺序",
     });
   });
-  return { ids };
+  return { ids: rawIds };
 }
 
 async function getPrescriptionForPlanOrder(prisma, actor, idValue) {
+  const prescriptionId = requirePositiveInt(idValue, "处方ID");
   const prescription = await prescriptionRepository.findFirst(prisma, {
-    where: { id: Number(idValue), ...scope(actor) },
+    where: { id: prescriptionId, ...scope(actor) },
     select: {
       id: true,
       storeId: true,
@@ -1196,87 +1484,94 @@ export async function reorderProcessingQueue(prisma, actor, payload = {}) {
   ) {
     throw new AppError("加工顺序数据不正确", 400);
   }
-  const plans = await processingPlanRepository.findMany(prisma, {
-    where: { id: { in: ids }, ...scope(actor) },
-    select: {
-      id: true,
-      storeId: true,
-      scheduleType: true,
-      processDate: true,
-      status: true,
-    },
-  });
-  if (plans.length !== ids.length)
-    throw new AppError("加工计划不存在或无权操作", 404);
-  const first = plans[0];
-  const firstDay = first.processDate && dayRange(first.processDate);
-  if (
-    !firstDay ||
-    plans.some(
-      (plan) =>
-        plan.storeId !== first.storeId ||
-        plan.scheduleType !== SCHEDULE_TYPES.DATE ||
-        ![PLAN_STATUS.WAITING, PLAN_STATUS.PROCESSING].includes(plan.status) ||
-        !plan.processDate ||
-        plan.processDate < firstDay.start ||
-        plan.processDate >= firstDay.end,
-    )
-  ) {
-    throw new AppError("只能调整同一门店、同一天的有效加工队列", 400);
-  }
-  const queue = await processingPlanRepository.findMany(prisma, {
-    where: {
+  const runTx =
+    typeof prisma.$transaction === "function"
+      ? (fn) => prisma.$transaction(fn)
+      : (fn) => fn(prisma);
+  return runTx(async (tx) => {
+    const plans = await processingPlanRepository.findMany(tx, {
+      where: { id: { in: ids }, ...scope(actor) },
+      select: {
+        id: true,
+        storeId: true,
+        scheduleType: true,
+        processDate: true,
+        status: true,
+      },
+    });
+    if (plans.length !== ids.length)
+      throw new AppError("加工计划不存在或无权操作", 404);
+    const first = plans[0];
+    const firstDay = first.processDate && dayRange(first.processDate);
+    if (
+      !firstDay ||
+      plans.some(
+        (plan) =>
+          plan.storeId !== first.storeId ||
+          plan.scheduleType !== SCHEDULE_TYPES.DATE ||
+          ![PLAN_STATUS.WAITING, PLAN_STATUS.PROCESSING].includes(plan.status) ||
+          !plan.processDate ||
+          plan.processDate < firstDay.start ||
+          plan.processDate >= firstDay.end,
+      )
+    ) {
+      throw new AppError("只能调整同一门店、同一天的有效加工队列", 400);
+    }
+    const queue = await processingPlanRepository.findMany(tx, {
+      where: {
+        storeId: first.storeId,
+        deletedAt: null,
+        scheduleType: SCHEDULE_TYPES.DATE,
+        processDate: { gte: firstDay.start, lt: firstDay.end },
+        status: { in: [PLAN_STATUS.WAITING, PLAN_STATUS.PROCESSING] },
+      },
+      orderBy: [
+        { queueOrder: "asc" },
+        { priority: "desc" },
+        { createdAt: "asc" },
+      ],
+      select: { id: true, queueOrder: true },
+    });
+    const selected = new Set(ids);
+    const remaining = queue.filter((plan) => !selected.has(plan.id));
+    let insertAt;
+    if (isSingleMove) {
+      if (!Number.isInteger(singleOrder) || singleOrder <= 0)
+        throw new AppError("加工顺序必须为正整数", 400);
+      insertAt = Math.min(singleOrder - 1, remaining.length);
+    } else {
+      const requestedStart = Number(payload.startOrder);
+      const currentIndexes = ids
+        .map((id) => queue.findIndex((plan) => plan.id === id))
+        .filter((index) => index >= 0);
+      insertAt =
+        Number.isInteger(requestedStart) && requestedStart > 0
+          ? Math.min(requestedStart - 1, remaining.length)
+          : Math.max(Math.min(...currentIndexes), 0);
+    }
+    const byId = new Map(queue.map((plan) => [plan.id, plan]));
+    const ordered = [
+      ...remaining.slice(0, insertAt),
+      ...ids.map((id) => byId.get(id)).filter(Boolean),
+      ...remaining.slice(insertAt),
+    ];
+    for (const [index, plan] of ordered.entries()) {
+      const targetOrder = index + 1;
+      if (plan.queueOrder === targetOrder) continue;
+      await processingPlanRepository.update(tx, {
+        where: { id: plan.id },
+        data: { queueOrder: targetOrder, updatedBy: Number(actor.id) },
+      });
+    }
+    await recordOperation(tx, actor, {
+      module: "processing",
+      action: "reorder",
+      targetId: ids[0],
       storeId: first.storeId,
-      deletedAt: null,
-      scheduleType: SCHEDULE_TYPES.DATE,
-      processDate: { gte: firstDay.start, lt: firstDay.end },
-      status: { in: [PLAN_STATUS.WAITING, PLAN_STATUS.PROCESSING] },
-    },
-    orderBy: [
-      { queueOrder: "asc" },
-      { priority: "desc" },
-      { createdAt: "asc" },
-    ],
-    select: { id: true },
+      description: "调整加工队列顺序",
+    });
+    return { ids: ordered.map((plan) => plan.id) };
   });
-  const selected = new Set(ids);
-  const remaining = queue.filter((plan) => !selected.has(plan.id));
-  let insertAt;
-  if (isSingleMove) {
-    if (!Number.isInteger(singleOrder) || singleOrder <= 0)
-      throw new AppError("加工顺序必须为正整数", 400);
-    insertAt = Math.min(singleOrder - 1, remaining.length);
-  } else {
-    const requestedStart = Number(payload.startOrder);
-    const currentIndexes = ids
-      .map((id) => queue.findIndex((plan) => plan.id === id))
-      .filter((index) => index >= 0);
-    insertAt =
-      Number.isInteger(requestedStart) && requestedStart > 0
-        ? Math.min(requestedStart - 1, remaining.length)
-        : Math.max(Math.min(...currentIndexes), 0);
-  }
-  const byId = new Map(queue.map((plan) => [plan.id, plan]));
-  const ordered = [
-    ...remaining.slice(0, insertAt),
-    ...ids.map((id) => byId.get(id)),
-    ...remaining.slice(insertAt),
-  ];
-  const updates = ordered.map((plan, index) =>
-    processingPlanRepository.update(prisma, {
-      where: { id: plan.id },
-      data: { queueOrder: index + 1, updatedBy: Number(actor.id) },
-    }),
-  );
-  if (updates.length) await prisma.$transaction(updates);
-  await recordOperation(prisma, actor, {
-    module: "processing",
-    action: "reorder",
-    targetId: ids[0],
-    storeId: first.storeId,
-    description: "调整加工队列顺序",
-  });
-  return { ids: ordered.map((plan) => plan.id) };
 }
 
 export async function restoreProcessingQueue(prisma, actor, payload = {}) {
@@ -1293,40 +1588,58 @@ export async function restoreProcessingQueue(prisma, actor, payload = {}) {
       { processDate: "asc" },
       { createdAt: "asc" },
     ],
-    select: { id: true, storeId: true },
+    select: { id: true, storeId: true, queueOrder: true },
   });
   if (!plans.length) return { count: 0 };
   const storeIndexes = new Map();
-  const updates = plans.map((plan) => {
+  const storeFirstPlanId = new Map();
+  const changedUpdates = [];
+  for (const plan of plans) {
     const index = (storeIndexes.get(plan.storeId) || 0) + 1;
     storeIndexes.set(plan.storeId, index);
-    return processingPlanRepository.update(prisma, {
-      where: { id: plan.id },
-      data: { queueOrder: index, updatedBy: Number(actor.id) },
-    });
-  });
-  await prisma.$transaction(updates);
-  await recordOperation(prisma, actor, {
-    module: "processing",
-    action: "queue_restore",
-    targetId: plans[0]?.id,
-    storeId: plans[0]?.storeId,
-    description: "恢复默认加工队列",
+    if (!storeFirstPlanId.has(plan.storeId)) {
+      storeFirstPlanId.set(plan.storeId, plan.id);
+    }
+    if (plan.queueOrder !== index) {
+      changedUpdates.push({ id: plan.id, queueOrder: index });
+    }
+  }
+  await prisma.$transaction(async (tx) => {
+    for (const item of changedUpdates) {
+      await processingPlanRepository.update(tx, {
+        where: { id: item.id },
+        data: { queueOrder: item.queueOrder, updatedBy: Number(actor.id) },
+      });
+    }
+    for (const [storeId, targetId] of storeFirstPlanId.entries()) {
+      await recordOperation(tx, actor, {
+        module: "processing",
+        action: "queue_restore",
+        targetId,
+        storeId,
+        description: "恢复默认加工队列",
+      });
+    }
   });
   return { count: plans.length };
 }
 
 export async function getProcessingCalendar(prisma, actor, query = {}) {
   const monthText = String(query.month || "").trim();
-  const match = /^(\d{4})[^\d]?(\d{1,2})/.exec(monthText);
+  const match = /^(\d{4})[^\d]?(\d{1,2})$/.exec(monthText);
   if (!match) throw new AppError("月份格式不正确", 400);
   const year = Number(match[1]);
   const month = Number(match[2]);
-  const start = new Date();
-  start.setFullYear(year, month - 1, 1);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(start);
-  end.setMonth(end.getMonth() + 1);
+  if (!Number.isInteger(month) || month < 1 || month > 12)
+    throw new AppError("月份格式不正确", 400);
+  const start = new Date(
+    `${year}-${String(month).padStart(2, "0")}-01T00:00:00+08:00`,
+  );
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const end = new Date(
+    `${nextYear}-${String(nextMonth).padStart(2, "0")}-01T00:00:00+08:00`,
+  );
   const plans = await processingPlanRepository.findMany(prisma, {
     where: {
       ...scope(actor, isSuperAdmin(actor) ? query.storeId : undefined),
@@ -1338,27 +1651,50 @@ export async function getProcessingCalendar(prisma, actor, query = {}) {
   });
   const counts = {};
   for (const plan of plans) {
-    const date = plan.processDate;
-    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    const key = shanghaiDateString(plan.processDate);
+    if (!key) continue;
     counts[key] = (counts[key] || 0) + 1;
   }
   return counts;
 }
 
 export async function linkPackage(prisma, actor, id, packageIdValue) {
-  const plan = await getPlan(prisma, actor, id);
-  const packageId = Number(packageIdValue);
-  const pkg = await packageRepository.findFirst(prisma, {
-    where: { id: packageId, ...scope(actor) },
+  const planId = requirePositiveInt(id, "加工计划ID");
+  const packageId = requirePositiveInt(packageIdValue, "包裹ID");
+  const runTx =
+    typeof prisma.$transaction === "function"
+      ? (fn) => prisma.$transaction(fn)
+      : (fn) => fn(prisma);
+  return runTx(async (tx) => {
+    const plan = await getPlan(tx, actor, planId);
+    if (plan.status === PLAN_STATUS.CANCELLED) {
+      throw new AppError("已取消的加工计划不能关联包裹", 409);
+    }
+    if (plan.package && !plan.package.deletedAt && plan.package.id !== packageId) {
+      throw new AppError("该加工计划已关联其他包裹", 409);
+    }
+    const pkg = await packageRepository.findFirst(tx, {
+      where: { id: packageId, ...scope(actor) },
+    });
+    if (!pkg) throw new AppError("包裹不存在", 404);
+    if (pkg.storeId !== plan.storeId) {
+      throw new AppError("不能跨门店关联包裹", 403);
+    }
+    if (pkg.processingPlanId && pkg.processingPlanId !== plan.id)
+      throw new AppError("包裹已关联其他加工计划", 409);
+    const updated = await packageRepository.update(tx, {
+      where: { id: pkg.id },
+      data: { processingPlanId: plan.id, updatedBy: Number(actor.id) },
+    });
+    await recordOperation(tx, actor, {
+      module: "processing",
+      action: "link_package",
+      targetId: plan.id,
+      storeId: plan.storeId,
+      description: `关联包裹 ${pkg.pickupCode || pkg.id}`,
+    });
+    return { plan, package: updated };
   });
-  if (!pkg) throw new AppError("包裹不存在", 404);
-  if (pkg.processingPlanId && pkg.processingPlanId !== plan.id)
-    throw new AppError("包裹已关联其他加工计划", 409);
-  const updated = await packageRepository.update(prisma, {
-    where: { id: pkg.id },
-    data: { processingPlanId: plan.id },
-  });
-  return { plan, package: updated };
 }
 
 export async function syncPlanAfterPackagePickup(prisma, planId, updatedBy) {

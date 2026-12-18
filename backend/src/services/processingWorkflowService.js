@@ -36,6 +36,22 @@ const PHOTO_METADATA = {
   createdBy: true,
 };
 
+const ALLOWED_PHOTO_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+const PROCESSING_STORAGE_PATH_RE =
+  /^processing-photos\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.(jpg|jpeg|png|webp)$/i;
+
+function requirePositiveInt(value, label = "参数") {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new AppError(`${label}不正确`, 400);
+  }
+  return parsed;
+}
+
 function planScope(actor, requestedStoreId) {
   return {
     ...businessScope(actor, isSuperAdmin(actor) ? requestedStoreId : undefined),
@@ -153,9 +169,20 @@ function workflowCompletionState(
 }
 
 async function getWorkflowPlan(prisma, actor, id) {
+  const planId = requirePositiveInt(id, "加工计划ID");
   const plan = await prisma.processingPlan.findFirst({
-    where: { id: Number(id), ...planScope(actor) },
+    where: { id: planId, ...planScope(actor) },
     include: workflowInclude(),
+  });
+  if (!plan) throw new AppError("加工计划不存在", 404);
+  return plan;
+}
+
+async function getPlanSummaryInScope(prisma, actor, id) {
+  const planId = requirePositiveInt(id, "加工计划ID");
+  const plan = await prisma.processingPlan.findFirst({
+    where: { id: planId, ...planScope(actor) },
+    select: { id: true, storeId: true, status: true, currentStage: true },
   });
   if (!plan) throw new AppError("加工计划不存在", 404);
   return plan;
@@ -319,11 +346,34 @@ export async function completeDispensing(prisma, actor, id, file) {
     );
 
   let finalStoragePath;
-  let mimeType = file.mimetype || 'image/jpeg';
-  let fileSize = file.size || 0;
+  let mimeType;
+  let fileSize = 0;
+  let uploadedInThisRequest = false;
 
   if (file?.storagePath) {
-    finalStoragePath = file.storagePath;
+    finalStoragePath = String(file.storagePath).trim();
+    if (!PROCESSING_STORAGE_PATH_RE.test(finalStoragePath)) {
+      throw new AppError("照片存储路径无效", 400);
+    }
+    const rawMime = String(file.mimetype || file.mimeType || "")
+      .trim()
+      .toLowerCase();
+    mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+    if (!ALLOWED_PHOTO_MIME_TYPES.has(mimeType)) {
+      throw new AppError("仅支持 JPG、PNG 或 WEBP 图片", 400);
+    }
+    const parsedSize = Number(file.size);
+    if (
+      file.size !== undefined &&
+      file.size !== null &&
+      file.size !== "" &&
+      (!Number.isInteger(parsedSize) ||
+        parsedSize < 0 ||
+        parsedSize > PROCESSING_PHOTO_MAX_SIZE)
+    ) {
+      throw new AppError("照片大小超出限制", 400);
+    }
+    fileSize = Number.isInteger(parsedSize) && parsedSize > 0 ? parsedSize : 0;
   } else {
     const buffer = Buffer.from(file?.buffer || []);
     if (!buffer.length) throw new AppError("请选择调配完成照片", 400);
@@ -344,12 +394,48 @@ export async function completeDispensing(prisma, actor, id, file) {
       category: "processing-photos",
       mimeType,
     });
+    uploadedInThisRequest = true;
   }
   try {
     return await prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+      }
+      const plan = await tx.processingPlan.findFirst({
+        where: { id: current.id, deletedAt: null },
+        select: {
+          id: true,
+          storeId: true,
+          status: true,
+          currentStage: true,
+          dispensingCompletedAt: true,
+          dispensingCompletedBy: true,
+        },
+      });
+      if (!plan || plan.status !== PLAN_STATUS.PROCESSING)
+        throw new AppError("加工计划状态已变化，请刷新后重试", 409);
+      if (
+        ![PROCESSING_STAGE.DISPENSING, PROCESSING_STAGE.DISPENSING_DONE].includes(
+          plan.currentStage,
+        )
+      )
+        throw new AppError("当前工序不能上传调配照片", 409);
+
+      const photoCount =
+        typeof tx.processingPhoto?.count === "function"
+          ? await tx.processingPhoto.count({
+              where: { processingPlanId: plan.id, deletedAt: null },
+            })
+          : current.photos.length;
+      if (photoCount >= PROCESSING_PHOTO_MAX_COUNT)
+        throw new AppError(
+          `调配照片最多上传 ${PROCESSING_PHOTO_MAX_COUNT} 张`,
+          409,
+        );
+
       const photo = await tx.processingPhoto.create({
         data: {
-          processingPlanId: current.id,
+          processingPlanId: plan.id,
           kind: PROCESSING_PHOTO_KIND.DISPENSING_COMPLETED,
           originalName: attachmentName(file.filename),
           mimeType,
@@ -360,45 +446,49 @@ export async function completeDispensing(prisma, actor, id, file) {
         },
         select: PHOTO_METADATA,
       });
-      const completedAt = current.dispensingCompletedAt || new Date();
+      const completedAt = plan.dispensingCompletedAt || new Date();
       await tx.processingPlan.update({
-        where: { id: current.id },
+        where: { id: plan.id },
         data: {
           currentStage: PROCESSING_STAGE.DISPENSING_DONE,
           dispensingCompletedAt: completedAt,
           dispensingCompletedBy:
-            current.dispensingCompletedBy || Number(actor.id),
+            plan.dispensingCompletedBy || Number(actor.id),
           updatedBy: Number(actor.id),
         },
       });
       await recordOperation(tx, actor, {
         module: "processing",
         action: "dispensing_complete",
-        targetId: current.id,
-        storeId: current.storeId,
-        description: current.dispensingCompletedAt
+        targetId: plan.id,
+        storeId: plan.storeId,
+        description: plan.dispensingCompletedAt
           ? "补充调配完成照片"
           : "上传照片并完成调配",
       });
       return photo;
     });
   } catch (error) {
-    try {
-      await deleteOssFile(prisma, finalStoragePath);
-      await removeUploadFile(finalStoragePath);
-    } catch {
-      // Preserve the database error; an orphaned file can be removed separately.
+    if (uploadedInThisRequest && finalStoragePath) {
+      try {
+        await deleteOssFile(prisma, finalStoragePath);
+        await removeUploadFile(finalStoragePath);
+      } catch {
+        // Preserve the database error; an orphaned file can be removed separately.
+      }
     }
     throw error;
   }
 }
 
 export async function getProcessingPhoto(prisma, actor, planId, photoId) {
-  await getWorkflowPlan(prisma, actor, planId);
+  const validPlanId = requirePositiveInt(planId, "加工计划ID");
+  const validPhotoId = requirePositiveInt(photoId, "照片ID");
+  await getPlanSummaryInScope(prisma, actor, validPlanId);
   const photo = await prisma.processingPhoto.findFirst({
     where: {
-      id: Number(photoId),
-      processingPlanId: Number(planId),
+      id: validPhotoId,
+      processingPlanId: validPlanId,
       deletedAt: null,
     },
     select: { ...PHOTO_METADATA, storagePath: true, data: true },
@@ -418,7 +508,9 @@ export async function getProcessingPhoto(prisma, actor, planId, photoId) {
 }
 
 export async function deleteProcessingPhoto(prisma, actor, planId, photoId) {
-  const current = await getWorkflowPlan(prisma, actor, planId);
+  const validPlanId = requirePositiveInt(planId, "加工计划ID");
+  const validPhotoId = requirePositiveInt(photoId, "照片ID");
+  const current = await getWorkflowPlan(prisma, actor, validPlanId);
   if (current.status !== PLAN_STATUS.PROCESSING)
     throw new AppError("只有加工中的计划可以删除照片", 409);
   if (
@@ -428,33 +520,51 @@ export async function deleteProcessingPhoto(prisma, actor, planId, photoId) {
   )
     throw new AppError("后续工序已开始，不能删除调配照片", 409);
 
-  const photo = await prisma.processingPhoto.findFirst({
-    where: {
-      id: Number(photoId),
-      processingPlanId: current.id,
-      deletedAt: null,
-    },
-    select: { id: true, storagePath: true },
-  });
-  if (!photo) throw new AppError("照片不存在", 404);
-
+  let deletedStoragePath = null;
   await prisma.$transaction(async (tx) => {
+    if (typeof tx.$queryRaw === "function") {
+      await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+    }
+    const plan = await tx.processingPlan.findFirst({
+      where: { id: current.id, deletedAt: null },
+      select: { id: true, storeId: true, status: true, currentStage: true },
+    });
+    if (!plan || plan.status !== PLAN_STATUS.PROCESSING)
+      throw new AppError("只有加工中的计划可以删除照片", 409);
+    if (
+      ![PROCESSING_STAGE.DISPENSING, PROCESSING_STAGE.DISPENSING_DONE].includes(
+        plan.currentStage,
+      )
+    )
+      throw new AppError("后续工序已开始，不能删除调配照片", 409);
+
+    const photo = await tx.processingPhoto.findFirst({
+      where: {
+        id: validPhotoId,
+        processingPlanId: plan.id,
+        deletedAt: null,
+      },
+      select: { id: true, storagePath: true },
+    });
+    if (!photo) throw new AppError("照片不存在", 404);
+    deletedStoragePath = photo.storagePath || null;
+
     const deleted = await tx.processingPhoto.updateMany({
-      where: { id: photo.id, processingPlanId: current.id, deletedAt: null },
+      where: { id: photo.id, processingPlanId: plan.id, deletedAt: null },
       data: { deletedAt: new Date() },
     });
     if (deleted.count !== 1)
       throw new AppError("照片状态已变化，请刷新后重试", 409);
 
     const remainingCount = await tx.processingPhoto.count({
-      where: { processingPlanId: current.id, deletedAt: null },
+      where: { processingPlanId: plan.id, deletedAt: null },
     });
     if (
       remainingCount === 0 &&
-      current.currentStage === PROCESSING_STAGE.DISPENSING_DONE
+      plan.currentStage === PROCESSING_STAGE.DISPENSING_DONE
     ) {
       await tx.processingPlan.update({
-        where: { id: current.id },
+        where: { id: plan.id },
         data: {
           currentStage: PROCESSING_STAGE.DISPENSING,
           dispensingCompletedAt: null,
@@ -466,17 +576,19 @@ export async function deleteProcessingPhoto(prisma, actor, planId, photoId) {
     await recordOperation(tx, actor, {
       module: "processing",
       action: "dispensing_photo_delete",
-      targetId: current.id,
-      storeId: current.storeId,
+      targetId: plan.id,
+      storeId: plan.storeId,
       description: `删除调配照片：${photo.id}`,
     });
   });
 
-  try {
-    await deleteOssFile(prisma, photo.storagePath);
-      await removeUploadFile(photo.storagePath);
-  } catch {
-    // The database deletion is authoritative; orphan cleanup can run separately.
+  if (deletedStoragePath) {
+    try {
+      await deleteOssFile(prisma, deletedStoragePath);
+      await removeUploadFile(deletedStoragePath);
+    } catch {
+      // The database deletion is authoritative; orphan cleanup can run separately.
+    }
   }
 }
 
@@ -541,6 +653,53 @@ async function getOccupyingPlanInfo(tx, equipmentId) {
   };
 }
 
+async function hasActiveOrCompletedPortionStage(tx, planId, stage, portionNo) {
+  if (typeof tx.processingEquipmentUsage?.findMany === "function") {
+    const usages = await tx.processingEquipmentUsage.findMany({
+      where: {
+        processingPlanId: planId,
+        stage,
+        portionNo,
+      },
+      select: {
+        id: true,
+        status: true,
+        transferredFromUsageId: true,
+      },
+    });
+    const nonVoided = usages.filter(
+      (item) => Number(item.status) !== EQUIPMENT_USAGE_STATUS.VOIDED,
+    );
+    if (!nonVoided.length) return false;
+    const activeIds = new Set(nonVoided.map((item) => item.id));
+    // A fault-transferred source usage without any surviving replacement should not block re-scanning.
+    const supersededFaultIds = new Set(
+      usages
+        .filter((item) => item.transferredFromUsageId)
+        .map((item) => item.transferredFromUsageId),
+    );
+    return nonVoided.some(
+      (item) =>
+        !supersededFaultIds.has(item.id) ||
+        usages.some(
+          (child) =>
+            child.transferredFromUsageId === item.id &&
+            activeIds.has(child.id),
+        ),
+    );
+  }
+  const duplicate = await tx.processingEquipmentUsage.findFirst({
+    where: {
+      processingPlanId: planId,
+      stage,
+      portionNo,
+      status: { not: EQUIPMENT_USAGE_STATUS.VOIDED },
+    },
+    select: { id: true },
+  });
+  return Boolean(duplicate);
+}
+
 export async function startEquipmentUsage(prisma, actor, id, payload = {}) {
   const current = await getWorkflowPlan(prisma, actor, id);
   if (current.status !== PLAN_STATUS.PROCESSING)
@@ -566,8 +725,11 @@ export async function startEquipmentUsage(prisma, actor, id, payload = {}) {
 
   try {
     await prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+      }
       const plan = await tx.processingPlan.findFirst({
-        where: { id: current.id, status: PLAN_STATUS.PROCESSING },
+        where: { id: current.id, status: PLAN_STATUS.PROCESSING, deletedAt: null },
         include: { processType: true },
       });
       if (!plan) throw new AppError("加工计划状态已变化，请刷新", 409);
@@ -584,30 +746,16 @@ export async function startEquipmentUsage(prisma, actor, id, payload = {}) {
 
       let sourceSoaking = null;
       if (stage === PROCESSING_STAGE.SOAKING) {
-        if (
-          ![
-            PROCESSING_STAGE.DISPENSING_DONE,
-            PROCESSING_STAGE.SOAKING,
-          ].includes(plan.currentStage)
-        )
+        if (!plan.dispensingCompletedAt)
           throw new AppError("请先上传照片完成调配", 409);
-        const duplicate = await tx.processingEquipmentUsage.findFirst({
-          where: {
-            processingPlanId: plan.id,
-            stage,
-            portionNo,
-            status: { not: EQUIPMENT_USAGE_STATUS.VOIDED },
-          },
-          select: { id: true },
-        });
+        const duplicate = await hasActiveOrCompletedPortionStage(
+          tx,
+          plan.id,
+          stage,
+          portionNo,
+        );
         if (duplicate) throw new AppError(`第 ${portionNo} 组已记录浸泡`, 409);
       } else {
-        if (
-          ![PROCESSING_STAGE.SOAKING, PROCESSING_STAGE.DECOCTING].includes(
-            plan.currentStage,
-          )
-        )
-          throw new AppError("请先扫码开始浸泡", 409);
         sourceSoaking = await tx.processingEquipmentUsage.findFirst({
           where: {
             processingPlanId: plan.id,
@@ -667,10 +815,7 @@ export async function startEquipmentUsage(prisma, actor, id, payload = {}) {
           occupyingPlan ? { occupyingPlan, occupyingPlanId: occupyingPlan.id } : null,
         );
       }
-      await tx.processingPlan.update({
-        where: { id: plan.id },
-        data: { currentStage: stage, updatedBy: Number(actor.id) },
-      });
+      await refreshCurrentStage(tx, plan.id, stage);
       await recordOperation(tx, actor, {
         module: "processing",
         action:
@@ -700,6 +845,7 @@ export async function startPackagingUsage(
   usageId,
   payload = {},
 ) {
+  const validUsageId = requirePositiveInt(usageId, "设备记录ID");
   const current = await getWorkflowPlan(prisma, actor, id);
   if (current.status !== PLAN_STATUS.PROCESSING)
     throw new AppError("当前计划不在加工中", 409);
@@ -715,10 +861,18 @@ export async function startPackagingUsage(
   }
   try {
     await prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+      }
+      const plan = await tx.processingPlan.findFirst({
+        where: { id: current.id, status: PLAN_STATUS.PROCESSING, deletedAt: null },
+        select: { id: true, storeId: true },
+      });
+      if (!plan) throw new AppError("加工计划状态已变化，请刷新", 409);
       const usage = await tx.processingEquipmentUsage.findFirst({
         where: {
-          id: Number(usageId),
-          processingPlanId: current.id,
+          id: validUsageId,
+          processingPlanId: plan.id,
           stage: PROCESSING_STAGE.DECOCTING,
           status: EQUIPMENT_USAGE_STATUS.ACTIVE,
         },
@@ -727,7 +881,7 @@ export async function startPackagingUsage(
       if (!usage) throw new AppError("煎煮记录不存在或已经完成", 409);
       const packagingMachine = await findScannedEquipment(
         tx,
-        current,
+        plan,
         payload.equipmentCode,
         EQUIPMENT_TYPE.PACKAGING_MACHINE,
       );
@@ -805,11 +959,12 @@ export async function startPackagingUsage(
 }
 
 export async function finishEquipmentUsage(prisma, actor, id, usageId) {
+  const validUsageId = requirePositiveInt(usageId, "设备记录ID");
   const current = await getWorkflowPlan(prisma, actor, id);
   if (current.status !== PLAN_STATUS.PROCESSING)
     throw new AppError("当前计划不在加工中", 409);
   const existing = (current.equipmentUsages || []).find(
-    (item) => Number(item.id) === Number(usageId),
+    (item) => Number(item.id) === validUsageId,
   );
   if (
     existing?.stage === PROCESSING_STAGE.PACKAGING &&
@@ -819,9 +974,17 @@ export async function finishEquipmentUsage(prisma, actor, id, usageId) {
   }
 
   await prisma.$transaction(async (tx) => {
+    if (typeof tx.$queryRaw === "function") {
+      await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+    }
+    const plan = await tx.processingPlan.findFirst({
+      where: { id: current.id, status: PLAN_STATUS.PROCESSING, deletedAt: null },
+      select: { id: true },
+    });
+    if (!plan) throw new AppError("加工计划状态已变化，请刷新", 409);
     const usage = await tx.processingEquipmentUsage.findFirst({
       where: {
-        id: Number(usageId),
+        id: validUsageId,
         processingPlanId: current.id,
         stage: PROCESSING_STAGE.PACKAGING,
         status: EQUIPMENT_USAGE_STATUS.ACTIVE,
@@ -865,13 +1028,16 @@ async function refreshCurrentStage(
   planId,
   fallback = PROCESSING_STAGE.DISPENSING_DONE,
 ) {
-  const active = await tx.processingEquipmentUsage.findMany({
-    where: {
-      processingPlanId: planId,
-      status: EQUIPMENT_USAGE_STATUS.ACTIVE,
-    },
-    select: { stage: true },
-  });
+  const active =
+    typeof tx.processingEquipmentUsage?.findMany === "function"
+      ? await tx.processingEquipmentUsage.findMany({
+          where: {
+            processingPlanId: planId,
+            status: EQUIPMENT_USAGE_STATUS.ACTIVE,
+          },
+          select: { stage: true },
+        })
+      : [];
   const currentStage = active.some(
     (item) => item.stage === PROCESSING_STAGE.DECOCTING,
   )
@@ -895,15 +1061,24 @@ export async function voidEquipmentUsage(
   usageId,
   payload = {},
 ) {
+  const validUsageId = requirePositiveInt(usageId, "设备记录ID");
   const current = await getWorkflowPlan(prisma, actor, id);
   if (current.status !== PLAN_STATUS.PROCESSING)
     throw new AppError("当前计划不在加工中", 409);
   const reason = requiredReason(payload.reason, "撤销原因");
 
   await prisma.$transaction(async (tx) => {
+    if (typeof tx.$queryRaw === "function") {
+      await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+    }
+    const plan = await tx.processingPlan.findFirst({
+      where: { id: current.id, status: PLAN_STATUS.PROCESSING, deletedAt: null },
+      select: { id: true },
+    });
+    if (!plan) throw new AppError("加工计划状态已变化，请刷新", 409);
     const usage = await tx.processingEquipmentUsage.findFirst({
       where: {
-        id: Number(usageId),
+        id: validUsageId,
         processingPlanId: current.id,
         status: EQUIPMENT_USAGE_STATUS.ACTIVE,
         stage: { in: [PROCESSING_STAGE.SOAKING, PROCESSING_STAGE.DECOCTING] },
@@ -914,6 +1089,12 @@ export async function voidEquipmentUsage(
 
     let resumedSoaking = null;
     if (usage.stage === PROCESSING_STAGE.DECOCTING) {
+      if (usage.transferredFromUsageId) {
+        throw new AppError(
+          "故障换机后的煎煮记录不能直接撤销回浸泡，如需更换设备请继续使用故障换机",
+          409,
+        );
+      }
       resumedSoaking = await tx.processingEquipmentUsage.findFirst({
         where: {
           processingPlanId: current.id,
@@ -999,6 +1180,7 @@ export async function transferFaultyEquipment(
   usageId,
   payload = {},
 ) {
+  const validUsageId = requirePositiveInt(usageId, "设备记录ID");
   const current = await getWorkflowPlan(prisma, actor, id);
   if (current.status !== PLAN_STATUS.PROCESSING)
     throw new AppError("当前计划不在加工中", 409);
@@ -1016,9 +1198,17 @@ export async function transferFaultyEquipment(
 
   try {
     await prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+      }
+      const plan = await tx.processingPlan.findFirst({
+        where: { id: current.id, status: PLAN_STATUS.PROCESSING, deletedAt: null },
+        select: { id: true, storeId: true },
+      });
+      if (!plan) throw new AppError("加工计划状态已变化，请刷新", 409);
       const usage = await tx.processingEquipmentUsage.findFirst({
         where: {
-          id: Number(usageId),
+          id: validUsageId,
           processingPlanId: current.id,
           status: EQUIPMENT_USAGE_STATUS.ACTIVE,
           stage: { in: [PROCESSING_STAGE.SOAKING, PROCESSING_STAGE.DECOCTING] },
@@ -1026,11 +1216,15 @@ export async function transferFaultyEquipment(
         include: { equipment: true },
       });
       if (!usage) throw new AppError("该设备记录已经结束，不能换机", 409);
+      const expectedReplacementType =
+        usage.stage === PROCESSING_STAGE.SOAKING
+          ? [EQUIPMENT_TYPE.SOAK_BUCKET, EQUIPMENT_TYPE.DECOCTION_POT]
+          : expectedEquipmentType(usage.stage);
       const replacement = await findScannedEquipment(
         tx,
-        current,
+        plan,
         payload.equipmentCode,
-        expectedEquipmentType(usage.stage),
+        expectedReplacementType,
       );
       if (replacement.id === usage.equipmentId)
         throw new AppError("请扫描另一台可用设备", 400);
@@ -1140,9 +1334,12 @@ export async function createManualEquipmentUsage(
     throw new AppError("只有加工中的计划可以补录工序", 409);
   if (!isDecoction(current))
     throw new AppError("只有代煎计划需要补录设备工序", 409);
+  if (!current.dispensingCompletedAt)
+    throw new AppError("请先上传照片完成调配", 409);
   const reason = requiredReason(payload.reason, "补录原因");
   const stage = Number(payload.stage);
   const expectedType = expectedEquipmentType(stage);
+  const equipmentId = requirePositiveInt(payload.equipmentId, "设备ID");
   const portionNo = Number(payload.portionNo);
   if (!Number.isInteger(portionNo) || portionNo <= 0 || portionNo > 99)
     throw new AppError("分组编号不正确", 400);
@@ -1164,26 +1361,44 @@ export async function createManualEquipmentUsage(
 
   try {
     await prisma.$transaction(async (tx) => {
-      const equipment = await tx.processingEquipment.findFirst({
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM processing_plans WHERE id = ${current.id} FOR UPDATE`;
+      }
+      const plan = await tx.processingPlan.findFirst({
+        where: { id: current.id, status: PLAN_STATUS.PROCESSING, deletedAt: null },
+        select: { id: true, currentStage: true, dispensingCompletedAt: true },
+      });
+      if (!plan) throw new AppError("加工计划状态已变化，请刷新", 409);
+      if (!plan.dispensingCompletedAt)
+        throw new AppError("请先上传照片完成调配", 409);
+      let equipment = await tx.processingEquipment.findFirst({
         where: {
-          id: Number(payload.equipmentId),
+          id: equipmentId,
           storeId: current.storeId,
           type: expectedType,
           status: EQUIPMENT_STATUS.ENABLED,
           deletedAt: null,
         },
       });
+      if (!equipment && stage === PROCESSING_STAGE.SOAKING) {
+        equipment = await tx.processingEquipment.findFirst({
+          where: {
+            id: equipmentId,
+            storeId: current.storeId,
+            type: EQUIPMENT_TYPE.DECOCTION_POT,
+            status: EQUIPMENT_STATUS.ENABLED,
+            deletedAt: null,
+          },
+        });
+      }
       if (!equipment)
         throw new AppError("设备不存在、不可用或不属于当前门店", 404);
-      const duplicate = await tx.processingEquipmentUsage.findFirst({
-        where: {
-          processingPlanId: current.id,
-          stage,
-          portionNo,
-          status: { not: EQUIPMENT_USAGE_STATUS.VOIDED },
-        },
-        select: { id: true },
-      });
+      const duplicate = await hasActiveOrCompletedPortionStage(
+        tx,
+        current.id,
+        stage,
+        portionNo,
+      );
       if (duplicate)
         throw new AppError(`第 ${portionNo} 组该工序已有记录`, 409);
       const overlap = await tx.processingEquipmentUsage.findFirst({
@@ -1251,10 +1466,14 @@ export async function createManualEquipmentUsage(
           endedAt: endedAt.toISOString(),
         },
       });
-      const fallback =
+      const stageAfterManual =
         stage === PROCESSING_STAGE.PACKAGING
           ? PROCESSING_STAGE.PACKAGING_DONE
           : stage;
+      const fallback = Math.max(
+        Number(plan.currentStage || PROCESSING_STAGE.DISPENSING_DONE),
+        stageAfterManual,
+      );
       await refreshCurrentStage(tx, current.id, fallback);
       await recordOperation(tx, actor, {
         module: "processing",

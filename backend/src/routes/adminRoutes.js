@@ -332,7 +332,7 @@ export default async function adminRoutes(fastify, options) {
   fastify.get("/yd-goods-check/:id/export", exportGoodsCheckController);
   fastify.put("/yd-goods-check/items/:itemId/recount", storeStaffRoute, recountGoodsCheckItemController);
   fastify.put("/yd-goods-check/items/:itemId/location", storeStaffRoute, updateGoodsCheckLocationController);
-  fastify.post("/yd-goods-check/items/review-batch", storeStaffRoute, reviewGoodsCheckItemsController);
+  fastify.post("/yd-goods-check/items/review-batch", reviewGoodsCheckItemsController);
   fastify.post("/yd-goods-check/items/:itemId/review", reviewGoodsCheckItemController);
   fastify.get("/products/import-template", productImportTemplateController);
   fastify.post("/products/import-preview", previewProductImportController);
@@ -466,15 +466,17 @@ export default async function adminRoutes(fastify, options) {
   );
   fastify.post(
     "/processing-plans/:id/equipment-usages/:usageId/fault-transfer",
+    storeStaffRoute,
     transferFaultyEquipmentController,
   );
-  fastify.post("/processing-plans/:id/transition", transitionPlanController);
+  fastify.post("/processing-plans/:id/transition", storeStaffRoute, transitionPlanController);
   fastify.post(
     "/processing-plans/:id/generate-package",
+    storeStaffRoute,
     generatePlanPackageController,
   );
-  fastify.post("/processing-plans/:id/delay", delayPlanController);
-  fastify.post("/processing-plans/:id/receive-notice", receiveNoticeController);
+  fastify.post("/processing-plans/:id/delay", storeStaffRoute, delayPlanController);
+  fastify.post("/processing-plans/:id/receive-notice", storeStaffRoute, receiveNoticeController);
   fastify.post("/processing-plans/:id/package", linkPackageController);
   fastify.delete("/processing-plans/:id", deletePlanController);
   fastify.get("/processing-equipment", listEquipmentController);
