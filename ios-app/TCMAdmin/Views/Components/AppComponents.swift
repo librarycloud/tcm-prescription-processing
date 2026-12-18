@@ -3,7 +3,7 @@ import UIKit
 import ImageIO
 import UniformTypeIdentifiers
 
-func downsampledImage(from data: Data, maxPixelSize: CGFloat) -> UIImage? {
+nonisolated func downsampledImage(from data: Data, maxPixelSize: CGFloat) -> UIImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
     let options: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
