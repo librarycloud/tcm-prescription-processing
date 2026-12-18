@@ -6,6 +6,7 @@ import {
   getStores
 } from '../../../api/admin';
 import { getUser } from '../../../utils/auth';
+import { getGlobalStoreId } from '../../../utils/store-scope';
 import { loadRefData, setRefDataUserRole } from '../../../utils/reference';
 import { PICKUP_METHOD_OPTIONS } from '../../../utils/format';
 
@@ -143,29 +144,61 @@ Page({
     const normalizedNotifyTypes = (ref.notifyTypes || []).length
       ? [...ref.notifyTypes].sort((left, right) => (left.code === 'NONE' ? -1 : right.code === 'NONE' ? 1 : 0))
       : [];
-    const defaultNotifyType = normalizedNotifyTypes.find((item) => item.code === 'NONE');
+    const defaultNotifyType = normalizedNotifyTypes.find((item) => item.code === 'NONE') || normalizedNotifyTypes[0] || null;
+    this.defaultNotifyType = defaultNotifyType;
+
+    const stores = ref.stores || [];
+    const globalStoreId = getGlobalStoreId();
+    const matchedStoreIdx = globalStoreId
+      ? stores.findIndex((item) => Number(item.id) === Number(globalStoreId))
+      : -1;
+    const matchedStore = matchedStoreIdx >= 0 ? stores[matchedStoreIdx] : null;
+
     this.setData({
       processTypes: ref.processTypes || [],
       notifyTypes: normalizedNotifyTypes,
       doctors: ref.doctors || [],
       sources: ref.sources || [],
-      stores: ref.stores || [],
+      stores,
+      ...(matchedStore
+        ? {
+            storeIndex: matchedStoreIdx,
+            'prescription.storeId': matchedStore.id,
+            'prescription.storeName': matchedStore.name
+          }
+        : {}),
       plans: this.data.plans.map((plan) =>
-        plan.notifyType === null ? { ...plan, notifyType: defaultNotifyType?.id ?? null, notifyTypeName: defaultNotifyType?.name || '不提醒' } : plan
+        plan.notifyType === null
+          ? { ...plan, notifyType: defaultNotifyType?.id ?? null, notifyTypeName: defaultNotifyType?.name || '不提醒' }
+          : plan
       )
     });
     await this.loadPrescriptions();
   },
 
+  buildDefaultPlan(batchNo = 1) {
+    const plan = emptyPlan(batchNo);
+    const defaultNt = this.defaultNotifyType;
+    if (defaultNt) {
+      plan.notifyType = defaultNt.id;
+      plan.notifyTypeName = defaultNt.name || '不提醒';
+    }
+    return plan;
+  },
+
   async loadPrescriptions(keyword = '') {
+    const seq = (this._rxSeq = (this._rxSeq || 0) + 1);
     this.setData({ searching: true });
     try {
+      const storeId = this.data.prescription?.storeId || getGlobalStoreId();
       const data = await getPrescriptions({
         page: 1,
         pageSize: 100,
         status: 0,
+        ...(storeId ? { storeId } : {}),
         keyword: String(keyword || '').trim()
       });
+      if (seq !== this._rxSeq) return;
       this.setData({
         prescriptions: (data.list || []).map((item) => ({
           ...item,
@@ -173,7 +206,9 @@ Page({
         }))
       });
     } finally {
-      this.setData({ searching: false });
+      if (seq === this._rxSeq) {
+        this.setData({ searching: false });
+      }
     }
   },
 
@@ -197,7 +232,7 @@ Page({
       prescriptionIndex,
       prescriptionId: Number(preset.prescriptionId),
       prescriptionLabel: prescriptions[prescriptionIndex]?.label || `处方 #${preset.prescriptionId}`,
-      plans: [emptyPlan(nextBatchNo)]
+      plans: [this.buildDefaultPlan(nextBatchNo)]
     });
   },
 
@@ -211,6 +246,7 @@ Page({
   onPrescriptionChange(e) {
     const prescriptionIndex = Number(e.detail.value);
     const item = this.data.prescriptions[prescriptionIndex];
+    if (!item) return;
     const nextBatchNo = Math.max(0, ...(item.plans || []).map((plan) => Number(plan.batchNo) || 0)) + 1;
     const plans = [...this.data.plans];
     if (plans.length === 1) plans[0] = { ...plans[0], batchNo: nextBatchNo };
@@ -229,24 +265,32 @@ Page({
   onStoreChange(e) {
     const storeIndex = Number(e.detail.value);
     const item = this.data.stores[storeIndex];
+    if (!item) return;
     this.setData({ storeIndex, 'prescription.storeId': item.id, 'prescription.storeName': item.name });
+    if (this.data.prescriptionMode === 'existing') {
+      this.loadPrescriptions(this.data.searchKeyword);
+    }
   },
 
   onDoctorChange(e) {
     const doctorIndex = Number(e.detail.value);
     const item = this.data.doctors[doctorIndex];
+    if (!item) return;
     this.setData({ doctorIndex, 'prescription.doctorId': item.id, 'prescription.doctorName': item.name });
   },
 
   onSourceChange(e) {
     const sourceIndex = Number(e.detail.value);
     const item = this.data.sources[sourceIndex];
+    if (!item) return;
     this.setData({ sourceIndex, 'prescription.sourceId': item.id, 'prescription.sourceName': item.name });
   },
 
   onExternalChange(e) {
     const externalIndex = Number(e.detail.value);
-    this.setData({ externalIndex, 'prescription.isExternal': EXTERNAL_OPTIONS[externalIndex].value });
+    const option = EXTERNAL_OPTIONS[externalIndex];
+    if (!option) return;
+    this.setData({ externalIndex, 'prescription.isExternal': option.value });
   },
 
   onPlanFieldChange(e) {
@@ -258,7 +302,8 @@ Page({
     const index = Number(e.currentTarget.dataset.index);
     const optionIndex = Number(e.detail.value);
     const item = this.data.processTypes[optionIndex];
-    const isDecoction = item.code === 'DECOCTION';
+    if (!item) return;
+    const isDecoction = item.code === 'DECOCTION' || item.name === '代煎';
     this.setData({
       [`plans[${index}].processTypeIndex`]: optionIndex,
       [`plans[${index}].processTypeId`]: item.id,
@@ -282,7 +327,8 @@ Page({
       notify: { options: this.data.notifyTypes, value: 'notifyType', text: 'notifyTypeName', index: 'notifyTypeIndex', key: 'id' }
     };
     const config = configs[type];
-    const item = config.options[optionIndex];
+    const item = config?.options?.[optionIndex];
+    if (!item) return;
     this.setData({
       [`plans[${index}].${config.index}`]: optionIndex,
       [`plans[${index}].${config.value}`]: item[config.key],
@@ -302,7 +348,7 @@ Page({
     const plans = [...this.data.plans];
     const batchNo = Math.max(0, ...plans.map((plan) => Number(plan.batchNo) || 0)) + 1;
     const previous = plans[plans.length - 1];
-    plans.push(previous ? { ...previous, key: ++planKey, batchNo, processRemark: '', remark: '' } : emptyPlan(batchNo));
+    plans.push(previous ? { ...previous, key: ++planKey, batchNo, processRemark: '', remark: '' } : this.buildDefaultPlan(batchNo));
     this.setData({ plans });
   },
 
@@ -317,7 +363,11 @@ Page({
   removePlan(e) {
     if (this.data.plans.length <= 1) return;
     const index = Number(e.currentTarget.dataset.index);
-    this.setData({ plans: this.data.plans.filter((_, planIndex) => planIndex !== index) });
+    const startNo = Math.max(1, Math.min(...this.data.plans.map((p) => Number(p.batchNo) || 1)));
+    const plans = this.data.plans
+      .filter((_, planIndex) => planIndex !== index)
+      .map((plan, idx) => ({ ...plan, batchNo: startNo + idx }));
+    this.setData({ plans });
   },
 
   validate() {
@@ -346,6 +396,7 @@ Page({
   },
 
   async submit() {
+    if (this.data.loading) return;
     const error = this.validate();
     if (error) return wx.showToast({ title: error, icon: 'none' });
     const prescription = this.data.prescription;

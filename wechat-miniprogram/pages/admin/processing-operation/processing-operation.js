@@ -61,8 +61,13 @@ function promptReason(title, placeholder) {
       editable: true,
       placeholderText: placeholder,
       confirmText: '确认',
-      success: (res) => resolve(res.confirm ? String(res.content || '').trim() : ''),
-      fail: () => resolve('')
+      success: (res) =>
+        resolve(
+          res.confirm
+            ? { confirmed: true, text: String(res.content || '').trim() }
+            : { confirmed: false, text: '' }
+        ),
+      fail: () => resolve({ confirmed: false, text: '' })
     });
   });
 }
@@ -161,7 +166,8 @@ Page({
     canCancel: false,
     canStartSoaking: false,
     canFinish: false,
-    finishing: false
+    finishing: false,
+    acting: false
   },
 
   onLoad(options) {
@@ -169,14 +175,30 @@ Page({
   },
 
   onShow() {
+    if (this._skipNextShowReload) {
+      this._skipNextShowReload = false;
+      return;
+    }
     this.load();
+  },
+
+  async withActionLock(fn) {
+    if (this.data.acting || this.data.loading) return;
+    this.setData({ acting: true });
+    try {
+      return await fn();
+    } finally {
+      this.setData({ acting: false });
+    }
   },
 
   async load() {
     if (!this.data.id) return;
+    const seq = (this._loadSeq = (this._loadSeq || 0) + 1);
     this.setData({ loading: true });
     try {
       const detail = await getProcessingWorkflow(this.data.id);
+      if (seq !== this._loadSeq) return;
       const usages = (detail.equipmentUsages || []).map((item) => ({
         ...item,
         stageName: USAGE_STAGE_NAMES[Number(item.stage)] || '-',
@@ -223,14 +245,21 @@ Page({
         processingFinished,
         packagingCompleted: processingFinished || [6, 7].includes(Number(detail.currentStage)),
         canDeletePhotos: inProgress && [1, 2].includes(Number(detail.currentStage)),
-        canUploadPhoto: inProgress && [1, 2].includes(Number(detail.currentStage)),
+        canUploadPhoto:
+          inProgress &&
+          [1, 2].includes(Number(detail.currentStage)) &&
+          (detail.photos || []).length < 3,
         canCancel: inProgress && Number(detail.currentStage) === 1 && !detail.dispensingCompletedAt,
         canStartSoaking:
           inProgress && detail.isDecoction && [2, 3].includes(Number(detail.currentStage)),
         canFinish: inProgress && (detail.canCompleteWorkflow || detail.canFinalizeWorkflow)
       });
+    } catch (error) {
+      wx.showToast({ title: error?.message || '加载工序详情失败', icon: 'none' });
     } finally {
-      this.setData({ loading: false });
+      if (seq === this._loadSeq) {
+        this.setData({ loading: false });
+      }
     }
   },
 
@@ -246,12 +275,20 @@ Page({
   },
 
   async startPlan() {
-    await transitionProcessingPlan(this.data.id, 1);
-    wx.showToast({ title: '已开始调配', icon: 'success' });
-    await this.load();
+    await this.withActionLock(async () => {
+      await transitionProcessingPlan(this.data.id, 1);
+      wx.showToast({ title: '已开始调配', icon: 'success' });
+      await this.load();
+    });
   },
 
   takeDispensingPhoto() {
+    if (this.data.acting || this.data.loading) return;
+    if ((this.data.detail?.photos?.length || 0) >= 3) {
+      wx.showToast({ title: '最多上传 3 张调配照片', icon: 'none' });
+      return;
+    }
+    this._skipNextShowReload = true;
     wx.chooseMedia({
       count: 1,
       mediaType: ['image'],
@@ -262,7 +299,7 @@ Page({
         const selectedFile = res.tempFiles?.[0];
         const filePath = selectedFile?.tempFilePath;
         if (!filePath) return;
-        this.setData({ loading: true });
+        this.setData({ loading: true, acting: true });
         try {
           const uploadPath = await preparePhotoForUpload(selectedFile);
           await uploadDispensingPhoto(this.data.id, uploadPath);
@@ -276,69 +313,88 @@ Page({
             });
           }
         } finally {
-          this.setData({ loading: false });
+          this.setData({ loading: false, acting: false });
         }
+      },
+      fail: () => {
+        this._skipNextShowReload = false;
       }
     });
   },
 
   cancelPlan() {
+    if (this.data.acting || this.data.loading) return;
     wx.showModal({
       title: '取消加工',
       content: '确认取消当前加工计划吗？',
       confirmColor: '#d54941',
       success: async (result) => {
         if (!result.confirm) return;
-        await transitionProcessingPlan(this.data.id, 5);
-        wx.showToast({ title: '加工已取消', icon: 'success' });
-        setTimeout(() => wx.navigateBack(), 500);
+        await this.withActionLock(async () => {
+          await transitionProcessingPlan(this.data.id, 5);
+          wx.showToast({ title: '加工已取消', icon: 'success' });
+          setTimeout(() => wx.navigateBack(), 500);
+        });
       }
     });
   },
 
   async startSoaking() {
-    const code = await scanEquipment().catch(() => '');
-    if (!code) return;
-    const usedPortions = (this.data.detail.equipmentUsages || [])
-      .filter((item) => Number(item.stage) === 3)
-      .map((item) => Number(item.portionNo));
-    const portionNo = usedPortions.length ? Math.max(...usedPortions) + 1 : 1;
-    await startProcessingEquipmentUsage(this.data.id, {
-      stage: 3,
-      portionNo,
-      equipmentCode: code,
-      requestId: newRequestId()
+    await this.withActionLock(async () => {
+      this._skipNextShowReload = true;
+      const code = await scanEquipment().catch(() => '');
+      this._skipNextShowReload = false;
+      if (!code) return;
+      const usedPortions = (this.data.detail.equipmentUsages || [])
+        .filter((item) => Number(item.stage) === 3 && Number(item.status) !== 3)
+        .map((item) => Number(item.portionNo));
+      const portionNo = usedPortions.length ? Math.max(...usedPortions) + 1 : 1;
+      await startProcessingEquipmentUsage(this.data.id, {
+        stage: 3,
+        portionNo,
+        equipmentCode: code,
+        requestId: newRequestId()
+      });
+      wx.showToast({ title: `第${portionNo}组开始浸泡`, icon: 'success' });
+      await this.load();
     });
-    wx.showToast({ title: `第${portionNo}组开始浸泡`, icon: 'success' });
-    await this.load();
   },
 
   async startDecoction(e) {
-    const code = await scanEquipment().catch(() => '');
-    if (!code) return;
-    const portionNo = Number(e.currentTarget.dataset.portion);
-    await startProcessingEquipmentUsage(this.data.id, {
-      stage: 4,
-      portionNo,
-      equipmentCode: code,
-      requestId: newRequestId()
+    await this.withActionLock(async () => {
+      this._skipNextShowReload = true;
+      const code = await scanEquipment().catch(() => '');
+      this._skipNextShowReload = false;
+      if (!code) return;
+      const portionNo = Number(e.currentTarget.dataset.portion);
+      await startProcessingEquipmentUsage(this.data.id, {
+        stage: 4,
+        portionNo,
+        equipmentCode: code,
+        requestId: newRequestId()
+      });
+      wx.showToast({ title: `第${portionNo}组开始煎煮`, icon: 'success' });
+      await this.load();
     });
-    wx.showToast({ title: `第${portionNo}组开始煎煮`, icon: 'success' });
-    await this.load();
   },
 
   async startPackaging(e) {
-    const code = await scanEquipment().catch(() => '');
-    if (!code) return;
-    await startPackagingEquipmentUsage(this.data.id, e.currentTarget.dataset.usage, {
-      equipmentCode: code,
-      requestId: newRequestId()
+    await this.withActionLock(async () => {
+      this._skipNextShowReload = true;
+      const code = await scanEquipment().catch(() => '');
+      this._skipNextShowReload = false;
+      if (!code) return;
+      await startPackagingEquipmentUsage(this.data.id, e.currentTarget.dataset.usage, {
+        equipmentCode: code,
+        requestId: newRequestId()
+      });
+      wx.showToast({ title: '已开始打包', icon: 'success' });
+      await this.load();
     });
-    wx.showToast({ title: '已开始打包', icon: 'success' });
-    await this.load();
   },
 
   async handleUsageException(e) {
+    if (this.data.acting || this.data.loading) return;
     const usageId = Number(e.currentTarget.dataset.usage);
     if (!usageId) return;
     const usage = (this.data.detail.equipmentUsages || []).find(
@@ -351,42 +407,69 @@ Page({
       itemList: ['撤销误扫', '设备故障并换机'],
       success: async (res) => {
         if (res.tapIndex === 0) {
-          const reason = await promptReason('撤销误扫', '请填写撤销原因');
-          if (!reason) return;
-          await voidProcessingEquipmentUsage(this.data.id, usageId, { reason });
-          wx.showToast({ title: '误扫已撤销', icon: 'success' });
-          await this.load();
+          const reasonRes = await promptReason('撤销误扫', '请填写撤销原因');
+          if (!reasonRes.confirmed) return;
+          if (!reasonRes.text) {
+            wx.showToast({ title: '请填写撤销原因', icon: 'none' });
+            return;
+          }
+          await this.withActionLock(async () => {
+            await voidProcessingEquipmentUsage(this.data.id, usageId, { reason: reasonRes.text });
+            wx.showToast({ title: '误扫已撤销', icon: 'success' });
+            await this.load();
+          });
           return;
         }
-        const reason = await promptReason('设备故障', '请填写故障原因');
-        if (!reason) return;
-        const equipmentCode = await scanEquipment().catch(() => '');
-        if (!equipmentCode) return;
-        await transferFaultyProcessingEquipment(this.data.id, usageId, {
-          reason,
-          equipmentCode,
-          requestId: newRequestId()
+        const reasonRes = await promptReason('设备故障', '请填写故障原因');
+        if (!reasonRes.confirmed) return;
+        if (!reasonRes.text) {
+          wx.showToast({ title: '请填写故障原因', icon: 'none' });
+          return;
+        }
+        await this.withActionLock(async () => {
+          this._skipNextShowReload = true;
+          const equipmentCode = await scanEquipment().catch(() => '');
+          this._skipNextShowReload = false;
+          if (!equipmentCode) return;
+          await transferFaultyProcessingEquipment(this.data.id, usageId, {
+            reason: reasonRes.text,
+            equipmentCode,
+            requestId: newRequestId()
+          });
+          wx.showToast({ title: '已更换设备', icon: 'success' });
+          await this.load();
         });
-        wx.showToast({ title: '已更换设备', icon: 'success' });
-        await this.load();
       }
     });
   },
 
   viewPhoto(e) {
     const photoId = e.currentTarget.dataset.id;
+    if (!photoId) return;
+    wx.showLoading({ title: '加载照片...' });
     wx.downloadFile({
       url: `${getBaseUrl()}/admin/processing-plans/${this.data.id}/photos/${photoId}`,
       header: { Authorization: `Bearer ${getToken()}` },
       success: (res) => {
-        if (res.statusCode === 200) wx.previewImage({ urls: [res.tempFilePath] });
-        else wx.showToast({ title: '照片加载失败', icon: 'none' });
+        wx.hideLoading();
+        if (res.statusCode === 200) {
+          wx.previewImage({
+            urls: [res.tempFilePath],
+            fail: () => wx.showToast({ title: '照片预览失败', icon: 'none' })
+          });
+        } else {
+          wx.showToast({ title: '照片加载失败', icon: 'none' });
+        }
       },
-      fail: () => wx.showToast({ title: '照片加载失败', icon: 'none' })
+      fail: () => {
+        wx.hideLoading();
+        wx.showToast({ title: '照片加载失败', icon: 'none' });
+      }
     });
   },
 
   deletePhoto(e) {
+    if (this.data.acting || this.data.loading) return;
     const photoId = Number(e.currentTarget.dataset.id);
     if (!photoId) return;
     wx.showModal({
@@ -395,18 +478,20 @@ Page({
       confirmColor: '#d54941',
       success: async (result) => {
         if (!result.confirm) return;
-        await deleteDispensingPhoto(this.data.id, photoId);
-        wx.showToast({ title: '照片已删除', icon: 'success' });
-        await this.load();
+        await this.withActionLock(async () => {
+          await deleteDispensingPhoto(this.data.id, photoId);
+          wx.showToast({ title: '照片已删除', icon: 'success' });
+          await this.load();
+        });
       }
     });
   },
 
   async finishPlan() {
-    if (this.data.finishing) return;
+    if (this.data.finishing || this.data.acting || this.data.loading) return;
     const createPackage = await chooseCompletionMode();
     if (createPackage === null) return;
-    this.setData({ finishing: true });
+    this.setData({ finishing: true, acting: true });
     try {
       for (const usage of this.data.activePackagings) {
         await finishProcessingEquipmentUsage(this.data.id, usage.id, {
@@ -420,7 +505,7 @@ Page({
       });
       await this.load();
     } finally {
-      this.setData({ finishing: false });
+      this.setData({ finishing: false, acting: false });
     }
   }
 });

@@ -1,10 +1,11 @@
 import { request } from '../utils/request';
+import { getDeviceLabel } from '../utils/wechat';
 
 export function login(data) {
   return request({
     url: '/auth/login',
     method: 'POST',
-    data
+    data: { deviceName: getDeviceLabel(), ...(data || {}) }
   });
 }
 
@@ -12,7 +13,7 @@ export function userLogin(data) {
   return request({
     url: '/auth/user-login',
     method: 'POST',
-    data
+    data: { deviceName: getDeviceLabel(), ...(data || {}) }
   });
 }
 
@@ -20,7 +21,7 @@ export function wechatLogin(code) {
   return request({
     url: '/auth/wechat-login',
     method: 'POST',
-    data: { code }
+    data: { code, deviceName: getDeviceLabel() }
   });
 }
 
@@ -44,7 +45,7 @@ export function bindWechatByPickupCode(data) {
   return request({
     url: '/auth/wechat-bind-pickup',
     method: 'POST',
-    data
+    data: { deviceName: getDeviceLabel(), ...(data || {}) }
   });
 }
 

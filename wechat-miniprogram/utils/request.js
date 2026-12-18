@@ -1,6 +1,5 @@
 import { getBaseUrl } from './config';
 import { clearSession, getToken } from './auth';
-import { getDeviceInfo } from './wechat';
 
 const CACHE_PREFIX = 'api-cache:';
 const REFERENCE_CACHE_TTL = 24 * 60 * 60 * 1000;
@@ -249,6 +248,18 @@ export function reset401Lock() {
   isHandling401 = false;
 }
 
+function sanitizeRequestData(data, method) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data || {};
+  const cleaned = {};
+  Object.keys(data).forEach((key) => {
+    const val = data[key];
+    if (val === undefined) return;
+    if (method === 'GET' && val === null) return;
+    cleaned[key] = val;
+  });
+  return cleaned;
+}
+
 export function request(options) {
   const token = getToken();
   if (token !== cacheToken) {
@@ -256,32 +267,26 @@ export function request(options) {
     cacheToken = token;
   }
   const method = String(options.method || 'GET').toUpperCase();
+  const requestData = sanitizeRequestData(options.data, method);
   const bypass = Boolean(options.forceRefresh || options.bypassCache);
   const ttl = (method === 'GET' && !bypass) ? cacheTtl(options.url) : 0;
-  const key = ttl ? cacheKey(options, token) : '';
+  const key = ttl ? cacheKey({ ...options, data: requestData }, token) : '';
   if (ttl) {
     const cached = readCached(key, ttl);
     if (cached !== null && cached !== undefined) return Promise.resolve(cached);
   }
-  const inflightKey = method === 'GET' ? responseKey({ ...options, method }, token) : '';
+  const inflightKey = method === 'GET' ? responseKey({ ...options, data: requestData, method }, token) : '';
   if (inflightKey && inflightRequests[inflightKey]) return inflightRequests[inflightKey];
   const requestCacheVersion = responseCacheVersion;
-
-  const deviceName = (() => {
-    const dev = getDeviceInfo();
-    const label = [dev.brand, dev.model].filter(Boolean).join(' ').trim();
-    return label ? `${label} (微信小程序)` : '微信小程序';
-  })();
 
   const pending = new Promise((resolve, reject) => {
     wx.request({
       url: `${getBaseUrl()}${options.url}`,
       method,
       timeout: options.timeout || DEFAULT_REQUEST_TIMEOUT,
-      data: options.data || {},
+      data: requestData,
       header: {
         'content-type': 'application/json',
-        'x-device-name': deviceName,
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       },
       success(res) {

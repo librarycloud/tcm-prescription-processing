@@ -35,7 +35,7 @@
     <view class="page-heading">
       <view>
         <view class="page-title">{{selectedCheck.checkName}}</view>
-        <view class="muted">{{selectedCheck.checkNo || ''}} · {{selectedCheck.store.name || '-'}}</view>
+        <view class="muted">{{selectedCheck.checkNo ? selectedCheck.checkNo + ' · ' : ''}}{{selectedCheck.store.name || '-'}}</view>
       </view>
       <view class="heading-actions">
         <t-button class="switch-check-button" size="small" variant="outline" bind:tap="backToChecks">切换盘点单</t-button>
@@ -89,7 +89,7 @@
         </view>
         <view class="section-title inventory-heading">
           <text>库存信息</text>
-          <t-button size="small" variant="text" theme="primary" bind:tap="openManualCount">新增批号</t-button>
+          <t-button wx:if="{{selectedCheck.status !== 2}}" size="small" variant="text" theme="primary" bind:tap="openManualCount">新增批号</t-button>
         </view>
         <view wx:for="{{selectedInventories}}" wx:key="id" class="app-card inventory-card">
           <view class="inventory-row"><text>批号</text><text>{{item.batchNo || '-'}}</text></view>
@@ -99,17 +99,19 @@
           <view class="inventory-metrics">
             <view class="inventory-metric"><text>初盘</text><text>{{item.firstCountText}} {{item.firstCountText == '-' ? '' : selectedProduct.unit}}</text></view>
             <view class="inventory-metric"><text>复盘</text><text>{{item.recountText}} {{item.recountText == '-' ? '' : selectedProduct.unit}}</text></view>
-            <view class="inventory-metric"><text>差异</text><text class="{{item.differenceText == '-' || item.differenceText == '0' ? '' : 'difference-value'}}">{{item.differenceText}}</text></view>
+            <view wx:if="{{!isStoreStaff}}" class="inventory-metric"><text>差异</text><text class="{{item.differenceText == '-' || item.differenceText == '0' ? '' : 'difference-value'}}">{{item.differenceText}}</text></view>
           </view>
           <view class="inventory-row"><text>生产日期</text><text>{{item.productionDateText}}</text></view>
           <view class="inventory-row"><text>有效期</text><text>{{item.expiryDateText}}</text></view>
           <view class="inventory-action">
-            <text class="{{item.needsRecount || item.recountQty !== null ? '' : 'muted'}}">{{item.needsRecount ? '待复盘' : (item.counted ? (item.recountQty !== null && item.recountQty !== undefined ? '复盘待复核' : (item.reviewStatus == 2 ? '复核未通过' : (item.reviewStatus == 1 ? '已复核' : '待复核'))) : '待盘点')}}</text>
-            <t-button wx:if="{{item.canEditRecount}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">修改复盘</t-button>
-            <t-button wx:elif="{{item.needsRecount && item.checkItemId}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">复盘</t-button>
-            <t-button wx:elif="{{item.canEditInitial}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">修改初盘</t-button>
-            <t-button wx:elif="{{!item.counted}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">盘点</t-button>
-            <t-button wx:elif="{{item.canEditLocation}}" size="small" variant="outline" data-index="{{index}}" bind:tap="openCount">修改货位</t-button>
+            <text class="{{item.needsRecount || (item.recountQty !== null && item.recountQty !== undefined && item.reviewStatus != 1) ? '' : 'muted'}}">{{item.reviewStatus == 2 ? '复核未通过' : (item.needsRecount ? '待复盘' : (item.reviewStatus == 1 ? '已复核' : (item.recountQty !== null && item.recountQty !== undefined ? '复盘待复核' : (item.counted ? '待复核' : '待盘点'))))}}</text>
+            <block wx:if="{{selectedCheck.status !== 2}}">
+              <t-button wx:if="{{item.canEditRecount}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">修改复盘</t-button>
+              <t-button wx:elif="{{item.needsRecount && item.checkItemId}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">复盘</t-button>
+              <t-button wx:elif="{{item.canEditInitial}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">修改初盘</t-button>
+              <t-button wx:elif="{{!item.counted}}" size="small" theme="primary" data-index="{{index}}" bind:tap="openCount">盘点</t-button>
+              <t-button wx:elif="{{item.canEditLocation}}" size="small" variant="outline" data-index="{{index}}" bind:tap="openCount">修改货位</t-button>
+            </block>
           </view>
         </view>
         <t-empty wx:if="{{!selectedInventories.length}}" description="该商品暂无库存批次" />
@@ -121,7 +123,7 @@
       <view class="section-title">盘点条目明细（共 {{detailTotal}} 条）</view>
       <t-loading wx:if="{{detailLoading}}" text="加载盘点明细中..." />
       <block wx:elif="{{detailItems.length}}">
-        <view wx:for="{{detailItems}}" wx:key="index" class="app-card inventory-card">
+        <view wx:for="{{detailItems}}" wx:key="_rowKey" class="app-card inventory-card">
           <view class="product-title-row">
             <view class="product-title">{{item.product.productCode}} · {{item.product.name}}</view>
             <text wx:if="{{item.retailPriceText}}" class="product-price">¥{{item.retailPriceText}}</text>
@@ -136,7 +138,7 @@
           </view>
           <view class="inventory-action">
             <t-tag size="small" theme="{{item.statusTheme}}" variant="light">{{item.statusText}}</t-tag>
-            <t-button wx:if="{{item.actionLabel}}" size="small" theme="{{item.actionMode === 'location' ? 'default' : 'primary'}}" variant="{{item.actionMode === 'location' ? 'outline' : 'base'}}" data-index="{{index}}" bind:tap="openDetailCount">{{item.actionLabel}}</t-button>
+            <t-button wx:if="{{selectedCheck.status !== 2 && item.actionLabel}}" size="small" theme="{{item.actionMode === 'location' ? 'default' : 'primary'}}" variant="{{item.actionMode === 'location' ? 'outline' : 'base'}}" data-index="{{index}}" bind:tap="openDetailCount">{{item.actionLabel}}</t-button>
           </view>
         </view>
         <view class="pager">
@@ -170,7 +172,7 @@
       <t-input wx:if="{{countForm.manualBatch}}" label="批号" value="{{countForm.batchNo}}" placeholder="输入新增批号" data-field="batchNo" bind:change="onCountFieldChange" />
       <view wx:else class="confirm-row"><text>批号</text><text>{{countForm.batchNo || '-'}}</text></view>
       <view wx:if="{{!isStoreStaff && countForm.mode !== 'location'}}" class="confirm-row"><text>{{countForm.mode === 'recount' ? '复盘系统数量' : '系统数量'}}</text><text>{{countForm.systemQty}}</text></view>
-      <picker mode="selector" range="{{locations}}" range-key="displayLabel" bindchange="onLocationChange">
+      <picker mode="selector" range="{{locationOptions}}" range-key="displayLabel" value="{{locationPickerIndex}}" bindchange="onLocationChange">
         <t-input label="盘点货位" value="{{countForm.locationCode ? countForm.locationCode + (countForm.locationName ? '-' + countForm.locationName : '') : (countForm.locationName || '默认使用系统货位')}}" readonly placeholder="点击选择盘点货位">
           <t-icon slot="suffix-icon" name="chevron-down" size="40rpx" color="#0052d9" />
         </t-input>

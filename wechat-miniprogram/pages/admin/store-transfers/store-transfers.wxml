@@ -33,19 +33,39 @@
   <view class="pager"><t-button size="small" theme="light" disabled="{{page <= 1}}" bind:tap="prevPage">上一页</t-button><text class="muted">{{page}} / {{pages}}</text><t-button size="small" disabled="{{page >= pages}}" bind:tap="nextPage">下一页</t-button></view>
 
   <view wx:if="{{createVisible}}" class="overlay" catch:tap="closeCreate"><view class="modal-card" catch:tap="noop">
-    <view class="modal-title">{{formMode === 'edit' ? '修改调拨' : '新建调拨'}}</view>
-    <picker mode="selector" range="{{fromStoreOptions}}" range-key="name" value="{{fromStoreIndex}}" bindchange="onCreateStoreChange" data-field="fromStoreId"><view class="picker-row"><text>调出门店（借出方）</text><text class="picker-value">{{fromStoreName}} ▾</text></view></picker>
-    <picker wx:if="{{isSuperAdmin}}" mode="selector" range="{{toStoreOptions}}" range-key="name" value="{{toStoreIndex}}" bindchange="onCreateStoreChange" data-field="toStoreId"><view class="picker-row"><text>调入门店（申请方）</text><text class="picker-value">{{toStoreName}} ▾</text></view></picker>
-    <view wx:else class="picker-row"><text>调入门店（申请方）</text><text class="picker-value muted">{{toStoreName}}</text></view>
-    <picker mode="date" value="{{createForm.transferDate}}" bindchange="onCreateDateChange" data-field="transferDate"><view class="picker-row"><text>调拨日期</text><text class="picker-value">{{createForm.transferDate}}</text></view></picker>
-    <picker mode="date" value="{{createForm.expectedReturnDate}}" bindchange="onCreateDateChange" data-field="expectedReturnDate"><view class="picker-row"><text>预计归还</text><text class="picker-value">{{createForm.expectedReturnDate}}</text></view></picker>
-    <view class="item-header"><text>调拨明细</text><t-button size="small" variant="outline" bind:tap="addItem">添加明细</t-button></view>
-    <view class="item-editor" wx:for="{{createForm.items}}" wx:key="index" wx:for-item="item" wx:for-index="index">
-      <view class="item-header"><text>明细 {{index + 1}}</text><t-button wx:if="{{createForm.items.length > 1}}" size="extra-small" theme="danger" variant="outline" data-index="{{index}}" bind:tap="removeItem">删除</t-button></view>
-      <t-input label="名称" value="{{item.itemName}}" data-index="{{index}}" data-field="itemName" bind:change="onCreateItemChange" /><t-input label="规格" value="{{item.specification}}" data-index="{{index}}" data-field="specification" bind:change="onCreateItemChange" /><t-input label="批号" value="{{item.batchNo}}" placeholder="选填" data-index="{{index}}" data-field="batchNo" bind:change="onCreateItemChange" /><t-input label="数量" type="number" value="{{item.quantity}}" data-index="{{index}}" data-field="quantity" bind:change="onCreateItemChange" /><t-input label="单位" value="{{item.unit}}" data-index="{{index}}" data-field="unit" bind:change="onCreateItemChange" />
-    </view>
-    <t-textarea t-class-textarea="compact-textarea" label="备注" value="{{createForm.remark}}" data-field="remark" bind:change="onCreateFieldChange" />
-    <view class="modal-actions"><t-button variant="outline" bind:tap="closeCreate">取消</t-button><t-button theme="primary" loading="{{saving}}" bind:tap="saveCreate">{{formMode === 'edit' ? '保存' : '提交'}}</t-button></view>
+    <view class="modal-title">{{formMode === 'edit' ? '修改调拨' : (createPreview ? '调拨单预览' : '新建调拨')}}</view>
+    <block wx:if="{{!createPreview}}">
+      <picker mode="selector" range="{{fromStoreOptions}}" range-key="name" value="{{fromStoreIndex}}" bindchange="onCreateStoreChange" data-field="fromStoreId"><view class="picker-row"><text>调出门店（借出方）</text><text class="picker-value">{{fromStoreName}} ▾</text></view></picker>
+      <picker wx:if="{{isSuperAdmin}}" mode="selector" range="{{toStoreOptions}}" range-key="name" value="{{toStoreIndex}}" bindchange="onCreateStoreChange" data-field="toStoreId"><view class="picker-row"><text>调入门店（申请方）</text><text class="picker-value">{{toStoreName}} ▾</text></view></picker>
+      <view wx:else class="picker-row"><text>调入门店（申请方）</text><text class="picker-value muted">{{toStoreName}}</text></view>
+      <picker mode="date" value="{{createForm.transferDate}}" bindchange="onCreateDateChange" data-field="transferDate"><view class="picker-row"><text>调拨日期</text><text class="picker-value">{{createForm.transferDate}}</text></view></picker>
+      <picker mode="date" value="{{createForm.expectedReturnDate}}" bindchange="onCreateDateChange" data-field="expectedReturnDate"><view class="picker-row"><text>预计归还</text><text class="picker-value">{{createForm.expectedReturnDate}}</text></view></picker>
+      <view class="item-header"><text>调拨明细</text><t-button size="small" variant="outline" bind:tap="addItem">添加明细</t-button></view>
+      <view class="item-editor" wx:for="{{createForm.items}}" wx:key="index" wx:for-item="item" wx:for-index="index">
+        <view class="item-header"><text>明细 {{index + 1}}</text><t-button wx:if="{{createForm.items.length > 1}}" size="extra-small" theme="danger" variant="outline" data-index="{{index}}" bind:tap="removeItem">删除</t-button></view>
+        <t-input label="名称" value="{{item.itemName}}" data-index="{{index}}" data-field="itemName" bind:change="onCreateItemChange" /><t-input label="规格" value="{{item.specification}}" data-index="{{index}}" data-field="specification" bind:change="onCreateItemChange" /><t-input label="批号" value="{{item.batchNo}}" placeholder="选填" data-index="{{index}}" data-field="batchNo" bind:change="onCreateItemChange" /><t-input label="数量" type="number" value="{{item.quantity}}" data-index="{{index}}" data-field="quantity" bind:change="onCreateItemChange" /><t-input label="单位" value="{{item.unit}}" data-index="{{index}}" data-field="unit" bind:change="onCreateItemChange" />
+      </view>
+      <t-textarea t-class-textarea="compact-textarea" label="备注" value="{{createForm.remark}}" data-field="remark" bind:change="onCreateFieldChange" />
+      <view class="modal-actions"><t-button variant="outline" bind:tap="closeCreate">取消</t-button><t-button theme="primary" loading="{{saving}}" bind:tap="{{formMode === 'edit' ? 'saveCreate' : 'previewCreate'}}">{{formMode === 'edit' ? '保存' : '预览调拨单'}}</t-button></view>
+    </block>
+    <block wx:else>
+      <view class="muted" style="margin-bottom: 16rpx;">请核对调出门店、调入门店、日期与物资明细，确认无误后再创建</view>
+      <view class="status-row"><text class="copyable-text">{{fromStoreName}} → {{toStoreName}}</text></view>
+      <view class="detail-lines">
+        <view>调出门店：{{fromStoreName}}</view>
+        <view>调入门店：{{toStoreName}}</view>
+        <view>调拨日期：{{createForm.transferDate}}</view>
+        <view>预计归还：{{createForm.expectedReturnDate}}</view>
+        <view wx:if="{{createForm.remark}}">备注：{{createForm.remark}}</view>
+      </view>
+      <view class="sub-title">调拨明细（{{createForm.items.length}} 项）</view>
+      <view wx:for="{{createForm.items}}" wx:key="index" class="detail-item">
+        <view>{{item.itemName}} {{item.specification}}<text wx:if="{{item.batchNo}}" class="muted"> · 批号 {{item.batchNo}}</text></view>
+        <view class="muted">借调 {{item.quantity}}{{item.unit}}</view>
+        <view wx:if="{{item.remark}}" class="muted">备注：{{item.remark}}</view>
+      </view>
+      <view class="modal-actions"><t-button variant="outline" disabled="{{saving}}" bind:tap="backToCreateEdit">返回修改</t-button><t-button theme="primary" loading="{{saving}}" bind:tap="saveCreate">确认创建</t-button></view>
+    </block>
   </view></view>
 
   <view wx:if="{{detailVisible}}" class="overlay" catch:tap="closeDetail"><view class="modal-card detail-modal" catch:tap="noop">

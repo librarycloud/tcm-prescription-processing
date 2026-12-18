@@ -109,36 +109,43 @@ Page({
       'all'
     ];
     const activeView = allowedViews.includes(options.view) ? options.view : this.data.activeView;
-    this.setData({ isSuperAdmin, activeView });
-    if (isSuperAdmin) {
-      const data = await getStores({ page: 1, pageSize: 100 });
-      this.setData({
-        stores: [{ id: '', name: '全部门店' }, ...(data.list || [])]
-      });
+    const savedStoreId = isSuperAdmin ? (getGlobalStoreId() || '') : '';
+    this.setData({ isSuperAdmin, activeView, storeId: savedStoreId });
+  },
+
+  async ensureStoresLoaded() {
+    if (!this.data.isSuperAdmin || this.data.stores.length) return;
+    if (!this._storesPromise) {
+      this._storesPromise = getStores({ page: 1, pageSize: 100, status: 1 })
+        .then((data) => {
+          const stores = [{ id: '', name: '全部门店' }, ...(data.list || [])];
+          this.setData({ stores });
+          return stores;
+        })
+        .finally(() => {
+          this._storesPromise = null;
+        });
     }
+    await this._storesPromise;
   },
 
   async onShow() {
+    if (this._skipNextShowReload) {
+      this._skipNextShowReload = false;
+      return;
+    }
     if (this.data.isSuperAdmin) {
+      await this.ensureStoresLoaded();
       const savedStoreId = getGlobalStoreId();
-      if (!this.data.stores.length) {
-        const data = await getStores({ page: 1, pageSize: 100, status: 1 });
-        const stores = [{ id: '', name: '全部门店' }, ...(data.list || [])];
-        const storeIndex = Math.max(0, stores.findIndex((s) => String(s.id) === String(savedStoreId)));
-        this.setData({
-          stores,
-          storeIndex,
-          storeId: stores[storeIndex]?.id || '',
-          storeName: stores[storeIndex]?.name || '全部门店'
-        });
-      } else {
-        const storeIndex = Math.max(0, this.data.stores.findIndex((s) => String(s.id) === String(savedStoreId)));
-        this.setData({
-          storeIndex,
-          storeId: this.data.stores[storeIndex]?.id || '',
-          storeName: this.data.stores[storeIndex]?.name || '全部门店'
-        });
-      }
+      const storeIndex = Math.max(
+        0,
+        this.data.stores.findIndex((s) => String(s.id) === String(savedStoreId))
+      );
+      this.setData({
+        storeIndex,
+        storeId: this.data.stores[storeIndex]?.id || '',
+        storeName: this.data.stores[storeIndex]?.name || '全部门店'
+      });
     }
     await this.reloadAll();
   },
@@ -157,7 +164,9 @@ Page({
   },
 
   async loadStats() {
+    const seq = (this._statsSeq = (this._statsSeq || 0) + 1);
     const stats = await getStats({ storeId: this.data.storeId });
+    if (seq !== this._statsSeq) return;
     this.setData({
       statCards: [
         {
@@ -210,19 +219,22 @@ Page({
   },
 
   async load() {
+    const seq = (this._loadSeq = (this._loadSeq || 0) + 1);
     this.setData({ loading: true });
     try {
       if (this.data.mode === 'pickup') {
-        await this.loadPickupTasks();
+        await this.loadPickupTasks(seq);
       } else {
-        await this.loadPlans();
+        await this.loadPlans(seq);
       }
     } finally {
-      this.setData({ loading: false });
+      if (seq === this._loadSeq) {
+        this.setData({ loading: false });
+      }
     }
   },
 
-  async loadPlans() {
+  async loadPlans(seq = this._loadSeq) {
     const data = await getProcessingPlans({
       view: this.data.activeView,
       keyword: this.data.keyword,
@@ -230,6 +242,12 @@ Page({
       page: this.data.page,
       pageSize: this.data.pageSize
     });
+    if (seq !== this._loadSeq) return;
+    const pages = Math.max(1, data.pagination?.pages || 1);
+    if (this.data.page > pages) {
+      this.setData({ page: pages });
+      return this.loadPlans(seq);
+    }
     this.setData({
       list: (data.list || []).map((item) => {
         const stage = planStage(item, this.data.activeView);
@@ -265,7 +283,9 @@ Page({
             ? item.prescription.doctor.name
             : '-',
           processTypeName: item.processType ? item.processType.name : '-',
-          isDecoction: item.processType?.code === 'DECOCTION',
+          isDecoction:
+            item.processType?.code === 'DECOCTION' ||
+            item.processType?.name === '代煎',
           pickupMethodLabel: pickupMethodText(item.pickupMethod),
           storeName: item.store ? item.store.name : '',
           scheduleText:
@@ -294,7 +314,7 @@ Page({
     });
   },
 
-  async loadPickupTasks() {
+  async loadPickupTasks(seq = this._loadSeq) {
     const data = await getPackages({
       source: 'processing',
       dateScope: 'pickup-workbench',
@@ -303,6 +323,12 @@ Page({
       page: this.data.page,
       pageSize: this.data.pageSize
     });
+    if (seq !== this._loadSeq) return;
+    const pages = Math.max(1, data.pagination?.pages || 1);
+    if (this.data.page > pages) {
+      this.setData({ page: pages });
+      return this.loadPickupTasks(seq);
+    }
     this.setData({
       list: (data.list || []).map((item) => {
         const overdue =
@@ -355,8 +381,9 @@ Page({
   onStoreChange(e) {
     const storeIndex = Number(e.detail.value);
     const store = this.data.stores[storeIndex];
+    if (!store) return;
     if (this.data.isSuperAdmin) {
-      setGlobalStoreId(store?.id || '');
+      setGlobalStoreId(store.id || '');
       clearResponseCache();
     }
     this.setData({
@@ -391,6 +418,7 @@ Page({
   },
 
   scanPlan() {
+    this._skipNextShowReload = true;
     safeScanCode({
       scanType: ['qrCode', 'barCode'],
       success: async (res) => {
@@ -398,6 +426,9 @@ Page({
         wx.navigateTo({
           url: `/pages/admin/processing-operation/processing-operation?id=${plan.id}`
         });
+      },
+      fail: () => {
+        this._skipNextShowReload = false;
       }
     });
   },

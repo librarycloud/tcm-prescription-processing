@@ -73,7 +73,7 @@ function decorateDetail(detail) {
   if (!detail) return detail;
   return {
     ...detail,
-    outboundPending: Number(detail.outboundStatus) === TRANSFER_OUTBOUND_STATUS.PENDING,
+    outboundPending: Number(detail.outboundStatus) === TRANSFER_OUTBOUND_STATUS.PENDING && ![TRANSFER_STATUS.CANCELLED, TRANSFER_STATUS.RETURNED].includes(Number(detail.status)),
     statusLabel: statusText(detail.status),
     statusTheme: statusType(detail.status),
     transferDateText: detail.transferDate ? String(detail.transferDate).slice(0, 10) : '-',
@@ -128,6 +128,7 @@ Page({
     loading: false,
     saving: false,
     createVisible: false,
+    createPreview: false,
     formMode: 'create',
     detailVisible: false,
     returnVisible: false,
@@ -191,7 +192,7 @@ Page({
       const data = await getStoreTransfers({
         keyword: this.data.keyword.trim(),
         status: this.data.status,
-        ...(this.data.overdueOnly ? { overdueOnly: 1 } : {}),
+        ...(this.data.overdueOnly ? { overdue: 1 } : {}),
         ...(this.data.isSuperAdmin && this.data.storeId ? { storeId: this.data.storeId } : {}),
         page: this.data.page,
         pageSize: this.data.pageSize
@@ -199,7 +200,7 @@ Page({
       this.setData({
         list: (data?.list || []).map((item) => ({
           ...item,
-          outboundPending: Number(item.outboundStatus) === TRANSFER_OUTBOUND_STATUS.PENDING,
+          outboundPending: Number(item.outboundStatus) === TRANSFER_OUTBOUND_STATUS.PENDING && ![TRANSFER_STATUS.CANCELLED, TRANSFER_STATUS.RETURNED].includes(Number(item.status)),
           statusLabel: statusText(item.status),
           statusTheme: statusType(item.status),
           itemSummary: (item.items || []).slice(0, 2).map((row) => row.itemName).join('、') || '-',
@@ -269,6 +270,7 @@ Page({
     const toStoreIndex = Math.max(0, toStoreOptions.findIndex((item) => Number(item.id) === currentStoreId));
     this.setData({
       createVisible: true,
+      createPreview: false,
       formMode: 'create',
       fromStoreOptions,
       toStoreOptions,
@@ -290,6 +292,7 @@ Page({
   closeCreate() {
     this.setData({
       createVisible: false,
+      createPreview: false,
       detailVisible: this.data.formMode === 'edit' && Boolean(this.data.detail)
     });
   },
@@ -313,6 +316,7 @@ Page({
     const toStoreIndex = Math.max(0, toStoreOptions.findIndex((item) => Number(item.id) === Number(detail.toStoreId)));
     this.setData({
       createVisible: true,
+      createPreview: false,
       detailVisible: false,
       formMode: 'edit',
       fromStoreOptions,
@@ -384,26 +388,53 @@ Page({
     this.setData({ 'createForm.items': this.data.createForm.items.filter((_, itemIndex) => itemIndex !== index) });
   },
 
-  async saveCreate() {
+  validateCreateForm() {
     const form = this.data.createForm;
     const isMissingStore = (val) => val === '' || val === null || val === undefined;
-    if (isMissingStore(form.fromStoreId) || isMissingStore(form.toStoreId)) return wx.showToast({ title: '请选择调出和调入门店', icon: 'none' });
-    if (Number(form.fromStoreId) === Number(form.toStoreId)) return wx.showToast({ title: '两个门店不能相同', icon: 'none' });
-    if (form.expectedReturnDate < form.transferDate) return wx.showToast({ title: '预计归还日期不能早于调拨日期', icon: 'none' });
-    if (form.items.some((item) => !item.itemName.trim() || !item.unit.trim() || Number(item.quantity) <= 0)) {
-      return wx.showToast({ title: '请填写名称、数量和单位', icon: 'none' });
+    if (isMissingStore(form.fromStoreId) || isMissingStore(form.toStoreId)) {
+      wx.showToast({ title: '请选择调出和调入门店', icon: 'none' });
+      return false;
     }
+    if (Number(form.fromStoreId) === Number(form.toStoreId)) {
+      wx.showToast({ title: '两个门店不能相同', icon: 'none' });
+      return false;
+    }
+    if (form.expectedReturnDate < form.transferDate) {
+      wx.showToast({ title: '预计归还日期不能早于调拨日期', icon: 'none' });
+      return false;
+    }
+    if (form.items.some((item) => !String(item.itemName || '').trim() || !String(item.unit || '').trim() || Number(item.quantity) <= 0)) {
+      wx.showToast({ title: '请填写名称、数量和单位', icon: 'none' });
+      return false;
+    }
+    return true;
+  },
+
+  previewCreate() {
+    if (!this.validateCreateForm()) return;
+    this.setData({ createPreview: true });
+  },
+
+  backToCreateEdit() {
+    if (this.data.saving) return;
+    this.setData({ createPreview: false });
+  },
+
+  async saveCreate() {
+    if (this.data.saving) return;
+    if (!this.validateCreateForm()) return;
+    const form = this.data.createForm;
     this.setData({ saving: true });
     try {
       const payload = { ...form, fromStoreId: Number(form.fromStoreId), toStoreId: Number(form.toStoreId) };
       if (this.data.formMode === 'edit') {
         const detail = decorateDetail(await updateStoreTransfer(this.data.detail.id, payload));
-        this.setData({ detail, createVisible: false, detailVisible: true });
+        this.setData({ detail, createVisible: false, createPreview: false, detailVisible: true });
         wx.showToast({ title: '调拨已修改', icon: 'success' });
       } else {
         await createStoreTransfer(payload);
         wx.showToast({ title: '调拨申请已提交', icon: 'success' });
-        this.setData({ createVisible: false });
+        this.setData({ createVisible: false, createPreview: false });
       }
       await this.reload();
     } finally { this.setData({ saving: false }); }
