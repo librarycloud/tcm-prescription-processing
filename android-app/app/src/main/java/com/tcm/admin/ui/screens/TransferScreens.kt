@@ -101,6 +101,8 @@ internal fun TransfersScreen(
     val userStoreId = user?.optInt("storeId")?.takeIf { it > 0 }?.toString().orEmpty()
 
     var createVisible by remember { mutableStateOf(false) }
+    var createPreview by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
     var fromStoreId by remember { mutableStateOf("") }
     var toStoreId by remember { mutableStateOf(if (!isSuperAdmin) userStoreId else "") }
     var expectedReturnDate by remember { mutableStateOf(serverToday().plusDays(7).toString()) }
@@ -117,9 +119,13 @@ internal fun TransfersScreen(
     }
 
     LaunchedEffect(createVisible) {
-        if (createVisible && !isSuperAdmin && userStoreId.isNotBlank()) {
-            toStoreId = userStoreId
-            if (fromStoreId == userStoreId) fromStoreId = ""
+        if (createVisible) {
+            createPreview = false
+            creating = false
+            if (!isSuperAdmin && userStoreId.isNotBlank()) {
+                toStoreId = userStoreId
+                if (fromStoreId == userStoreId) fromStoreId = ""
+            }
         }
     }
 
@@ -381,7 +387,7 @@ internal fun TransfersScreen(
                             InfoRowItem("备注", listRemark)
                         }
 
-                        if (outboundStatus == 0) {
+                        if (outboundStatus == 0 && status != 2 && status != 3) {
                             Spacer(Modifier.height(4.dp))
                             Text("提示：调出方尚未确认出库", color = Warning, fontSize = 12.sp)
                         }
@@ -403,150 +409,236 @@ internal fun TransfersScreen(
 
     // Create Transfer Dialog
     if (createVisible) {
+        val parsedQty = itemQuantity.trim().replace(",", ".").toDoubleOrNull()
+        val trimmedReturnDate = expectedReturnDate.trim()
         val valid = fromStoreId.isNotBlank() && toStoreId.isNotBlank() && fromStoreId != toStoreId &&
-            itemName.isNotBlank() && itemQuantity.toDoubleOrNull()?.let { it > 0 } == true
+            itemName.isNotBlank() && parsedQty?.let { it > 0 } == true && trimmedReturnDate.isNotBlank()
+        val fromStoreName = stores.find { it.opt("id")?.toString() == fromStoreId }?.displayField("name", "门店") ?: "-"
+        val toStoreName = stores.find { it.opt("id")?.toString() == toStoreId }?.displayField("name", "门店")
+            ?: if (!isSuperAdmin && toStoreId == userStoreId) {
+                user?.optJSONObject("store")?.optString("name")?.takeIf { it.isNotBlank() } ?: "当前门店"
+            } else {
+                "-"
+            }
+        val todayDate = serverToday()
+        val todayStr = todayDate.toString()
+        val displayUnit = itemUnit.trim().ifBlank { "件" }
 
         AlertDialog(
-            onDismissRequest = { createVisible = false },
-            title = { Text("新建门店调拨", fontWeight = FontWeight.Bold) },
+            onDismissRequest = { if (!creating) createVisible = false },
+            title = { Text(if (createPreview) "调拨单预览" else "新建门店调拨", fontWeight = FontWeight.Bold) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("调出门店 (借出方)", color = Muted, fontSize = 12.sp)
-                    Spacer(Modifier.height(4.dp))
-                    val availableFromStores = stores.filter {
-                        val id = it.opt("id")?.toString().orEmpty()
-                        if (!isSuperAdmin && userStoreId.isNotBlank()) id != userStoreId else id != toStoreId
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        availableFromStores.forEach { store ->
-                            val id = store.opt("id")?.toString().orEmpty()
-                            SegmentedButton(store.displayField("name", "门店"), fromStoreId == id, onClick = { fromStoreId = id })
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text("调入门店 (申请方)", color = Muted, fontSize = 12.sp)
-                    Spacer(Modifier.height(4.dp))
-                    if (!isSuperAdmin && userStoreId.isNotBlank()) {
-                        val myStoreName = stores.find { it.opt("id")?.toString() == userStoreId }?.displayField("name", "本门店")
-                            ?: user?.optJSONObject("store")?.optString("name")?.takeIf { it.isNotBlank() } ?: "当前门店"
+                    if (createPreview) {
+                        Text("请核对调拨信息，确认无误后再提交创建", color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.height(10.dp))
                         Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = FieldShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                             border = BorderStroke(0.5.dp, CardBorderColor),
-                            modifier = Modifier.fillMaxWidth().height(40.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = 12.dp)) {
-                                Text("$myStoreName (本门店锁定)", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(fromStoreName, fontWeight = FontWeight.Bold, color = Ink, fontSize = 14.sp)
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    tint = Primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(toStoreName, fontWeight = FontWeight.Bold, color = Ink, fontSize = 14.sp)
                             }
                         }
+                        Spacer(Modifier.height(10.dp))
+                        AppCard {
+                            InfoRowItem("调出门店", fromStoreName)
+                            InfoRowItem("调入门店", toStoreName)
+                            InfoRowItem("调拨日期", todayStr)
+                            InfoRowItem("预计归还", trimmedReturnDate)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        AppCard {
+                            Text("调拨明细 (1 项)", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Spacer(Modifier.height(6.dp))
+                            InfoRowItem("物品名称", itemName.trim())
+                            if (itemSpecification.trim().isNotBlank()) {
+                                InfoRowItem("规格", itemSpecification.trim())
+                            }
+                            InfoRowItem("数量", "${quantityText(parsedQty, "1")} $displayUnit", valueColor = Primary, isBold = true)
+                        }
                     } else {
-                        val availableToStores = stores.filter {
+                        Text("调出门店 (借出方)", color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.height(4.dp))
+                        val availableFromStores = stores.filter {
                             val id = it.opt("id")?.toString().orEmpty()
-                            id != fromStoreId
+                            if (!isSuperAdmin && userStoreId.isNotBlank()) id != userStoreId else id != toStoreId
                         }
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            availableToStores.forEach { store ->
+                            availableFromStores.forEach { store ->
                                 val id = store.opt("id")?.toString().orEmpty()
-                                SegmentedButton(store.displayField("name", "门店"), toStoreId == id, onClick = { toStoreId = id })
+                                SegmentedButton(store.displayField("name", "门店"), fromStoreId == id, onClick = { fromStoreId = id })
                             }
                         }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = expectedReturnDate,
-                        onValueChange = { expectedReturnDate = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("预计归还日期 (YYYY-MM-DD)") },
-                        singleLine = true,
-                        shape = FieldShape,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text("调拨物品", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = itemName,
-                        onValueChange = { itemName = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("物品名称") },
-                        singleLine = true,
-                        shape = FieldShape,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = itemSpecification,
-                        onValueChange = { itemSpecification = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("规格（可选）") },
-                        singleLine = true,
-                        shape = FieldShape,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("调入门店 (申请方)", color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.height(4.dp))
+                        if (!isSuperAdmin && userStoreId.isNotBlank()) {
+                            val myStoreName = stores.find { it.opt("id")?.toString() == userStoreId }?.displayField("name", "本门店")
+                                ?: user?.optJSONObject("store")?.optString("name")?.takeIf { it.isNotBlank() } ?: "当前门店"
+                            Surface(
+                                shape = FieldShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                border = BorderStroke(0.5.dp, CardBorderColor),
+                                modifier = Modifier.fillMaxWidth().height(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                    Text("$myStoreName (本门店锁定)", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        } else {
+                            val availableToStores = stores.filter {
+                                val id = it.opt("id")?.toString().orEmpty()
+                                id != fromStoreId
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                availableToStores.forEach { store ->
+                                    val id = store.opt("id")?.toString().orEmpty()
+                                    SegmentedButton(store.displayField("name", "门店"), toStoreId == id, onClick = { toStoreId = id })
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
-                            value = itemQuantity,
-                            onValueChange = { itemQuantity = it },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("数量") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            value = expectedReturnDate,
+                            onValueChange = { expectedReturnDate = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("预计归还日期 (YYYY-MM-DD)") },
                             singleLine = true,
                             shape = FieldShape,
                         )
+                        Spacer(Modifier.height(10.dp))
+                        Text("调拨物品", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
                         OutlinedTextField(
-                            value = itemUnit,
-                            onValueChange = { itemUnit = it },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("单位（如：盒）") },
+                            value = itemName,
+                            onValueChange = { itemName = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("物品名称") },
                             singleLine = true,
                             shape = FieldShape,
                         )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = itemSpecification,
+                            onValueChange = { itemSpecification = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("规格（可选）") },
+                            singleLine = true,
+                            shape = FieldShape,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = itemQuantity,
+                                onValueChange = { itemQuantity = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("数量") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                shape = FieldShape,
+                            )
+                            OutlinedTextField(
+                                value = itemUnit,
+                                onValueChange = { itemUnit = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("单位（如：盒）") },
+                                singleLine = true,
+                                shape = FieldShape,
+                            )
+                        }
                     }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        val item = JSONObject()
-                            .put("itemName", itemName.trim())
-                            .put("specification", itemSpecification.trim())
-                            .put("quantity", itemQuantity.toDouble())
-                            .put("unit", itemUnit.trim().ifBlank { "件" })
-                        val payload = JSONObject()
-                            .put("fromStoreId", fromStoreId.toInt())
-                            .put("toStoreId", toStoreId.toInt())
-                            .put("transferDate", serverToday().toString())
-                            .put("expectedReturnDate", expectedReturnDate)
-                            .put("items", JSONArray().put(item))
+                if (createPreview) {
+                    Button(
+                        onClick = {
+                            if (creating) return@Button
+                            creating = true
+                            val item = JSONObject()
+                                .put("itemName", itemName.trim())
+                                .put("specification", itemSpecification.trim())
+                                .put("quantity", parsedQty ?: 1.0)
+                                .put("unit", displayUnit)
+                            val payload = JSONObject()
+                                .put("fromStoreId", fromStoreId.toInt())
+                                .put("toStoreId", toStoreId.toInt())
+                                .put("transferDate", todayStr)
+                                .put("expectedReturnDate", trimmedReturnDate)
+                                .put("items", JSONArray().put(item))
 
-                        scope.launch {
-                            runCatching {
-                                withContext(Dispatchers.IO) { ApiClient.createTransfer(payload) }
-                            }.onSuccess {
-                                createVisible = false
-                                itemName = ""
-                                itemSpecification = ""
-                                itemQuantity = "1"
-                                itemUnit = ""
-                                transfers.refresh()
-                                viewModel.refreshStats(selectedStoreId)
-                            }.onFailure {
-                                Toast.makeText(context, it.message ?: "创建调拨失败", Toast.LENGTH_SHORT).show()
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) { ApiClient.createTransfer(payload) }
+                                }.onSuccess {
+                                    creating = false
+                                    createPreview = false
+                                    createVisible = false
+                                    itemName = ""
+                                    itemSpecification = ""
+                                    itemQuantity = "1"
+                                    itemUnit = ""
+                                    transfers.refresh()
+                                    viewModel.refreshStats(selectedStoreId)
+                                }.onFailure {
+                                    creating = false
+                                    Toast.makeText(context, it.message ?: "创建调拨失败", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        }
-                    },
-                    enabled = valid,
-                    shape = FieldShape,
-                ) {
-                    Text("创建")
+                        },
+                        enabled = !creating,
+                        shape = FieldShape,
+                    ) {
+                        Text(if (creating) "创建中..." else "确认创建")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            val parsedDate = runCatching { LocalDate.parse(trimmedReturnDate) }.getOrNull()
+                            if (parsedDate == null) {
+                                Toast.makeText(context, "预计归还日期格式应为 YYYY-MM-DD", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            if (parsedDate.isBefore(todayDate)) {
+                                Toast.makeText(context, "预计归还日期不能早于调拨日期", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            createPreview = true
+                        },
+                        enabled = valid,
+                        shape = FieldShape,
+                    ) {
+                        Text("预览调拨单")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { createVisible = false }) { Text("取消") }
+                if (createPreview) {
+                    TextButton(onClick = { createPreview = false }, enabled = !creating) { Text("返回修改") }
+                } else {
+                    TextButton(onClick = { createVisible = false }) { Text("取消") }
+                }
             },
         )
     }
@@ -651,10 +743,19 @@ internal fun TransferDetailScreen(
         Spacer(Modifier.height(8.dp))
         AppCard {
             val confirmed = current.optInt("outboundStatus") == 1
+            val isCancelled = current.optInt("status") == 3
             InfoRowItem(
                 "状态",
-                if (confirmed) "已确认调出" else "待确认调出",
-                valueColor = if (confirmed) Success else Warning,
+                when {
+                    confirmed -> "已确认调出"
+                    isCancelled -> "未确认调出（已取消）"
+                    else -> "待确认调出"
+                },
+                valueColor = when {
+                    confirmed -> Success
+                    isCancelled -> Muted
+                    else -> Warning
+                },
                 isBold = true,
             )
             InfoRowItem("确认人", transferOperatorLabel(current.optJSONObject("outboundConfirmer")))

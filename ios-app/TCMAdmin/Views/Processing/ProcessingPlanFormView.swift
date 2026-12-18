@@ -2,6 +2,7 @@ import SwiftUI
 
 fileprivate struct ProcessingBatchDraft: Identifiable {
     let id: UUID
+    var batchNo: Int = 1
     var dose: String
     var processTypeId: Int = 0
     var scheduleType: Int
@@ -44,15 +45,41 @@ public struct ProcessingPlanFormView: View {
     @State private var remark = ""
     @State private var rxSearchText = ""
     @State private var showPrescriptionPicker = false
+    @State private var initialPrescriptionSnapshot: PrescriptionItem? = nil
+    @State private var rxSearchTask: Task<Void, Never>? = nil
     
     @State private var isLoadingDicts = true
     @State private var isSubmitting = false
     @State private var successAlert = false
     @State private var errorMessage: String? = nil
+
+    private func isDecoctionType(id: Int) -> Bool {
+        guard let pt = processTypes.first(where: { $0.id == id }) else { return false }
+        return pt.code == "DECOCTION" || pt.name == "代煎" || pt.name.contains("煎")
+    }
     
     private var isDecoction: Bool {
-        processTypes.first { $0.id == processTypeId }?.code == "DECOCTION" || 
-        processTypes.first { $0.id == processTypeId }?.name.contains("煎煮") == true
+        if isDecoctionType(id: processTypeId) { return true }
+        if planToEdit == nil {
+            return batchDrafts.contains { draft in
+                let effectiveTypeId = draft.processTypeId != 0 ? draft.processTypeId : processTypeId
+                return isDecoctionType(id: effectiveTypeId)
+            }
+        }
+        return false
+    }
+
+    private var currentSelectedPrescription: PrescriptionItem? {
+        availablePrescriptions.first(where: { $0.id == selectedPrescriptionId })
+            ?? (initialPrescriptionSnapshot?.id == selectedPrescriptionId ? initialPrescriptionSnapshot : nil)
+    }
+
+    private func nextBatchStartNo() -> Int {
+        let maxExisting = currentSelectedPrescription?.plans?
+            .filter { ($0.status ?? 0) != 5 }
+            .compactMap { $0.batchNo }
+            .max() ?? 0
+        return maxExisting + 1
     }
     
     public init(initialPrescriptionId: Int? = nil, planToEdit: ProcessingPlanItem? = nil) {
@@ -60,13 +87,14 @@ public struct ProcessingPlanFormView: View {
         self.planToEdit = planToEdit
         
         if let plan = planToEdit {
-            _selectedPrescriptionId = State(initialValue: plan.prescription?.id ?? 0)
+            _selectedPrescriptionId = State(initialValue: plan.prescriptionId ?? plan.prescription?.id ?? 0)
             _processTypeId = State(initialValue: plan.processType?.id ?? 0)
             _totalDose = State(initialValue: "\(plan.totalDose ?? 7)")
             _bagCount = State(initialValue: "\(plan.bagCount ?? 2)")
             _volumeMl = State(initialValue: "\(plan.volumeMl ?? 200)")
             _usageMethod = State(initialValue: plan.usageMethod ?? "")
             _pickupMethod = State(initialValue: plan.pickupMethod ?? 0)
+            _expressAddress = State(initialValue: plan.expressAddress ?? "")
             _scheduleType = State(initialValue: plan.scheduleType ?? 1)
             if let sd = plan.processDate, let d = DateFormatter.yyyyMMdd.date(from: sd) {
                 _processDate = State(initialValue: d)
@@ -88,6 +116,9 @@ public struct ProcessingPlanFormView: View {
         let bCount = min(max(Int(batchCountStr) ?? 1, 1), tDose)
         let base = tDose / bCount
         let remainder = tDose % bCount
+        let startBatchNo = nextBatchStartNo()
+        var shanghaiCal = Calendar(identifier: .gregorian)
+        shanghaiCal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
         var curDate = processDate
         var newBatches: [ProcessingBatchDraft] = []
         
@@ -96,12 +127,13 @@ public struct ProcessingPlanFormView: View {
             let bDate = curDate
             newBatches.append(ProcessingBatchDraft(
                 id: UUID(),
+                batchNo: startBatchNo + i,
                 dose: "\(bDose)",
                 scheduleType: scheduleType,
                 processDate: bDate,
                 isUrgent: isUrgent
             ))
-            curDate = Calendar.current.date(byAdding: .day, value: bDose, to: curDate) ?? curDate
+            curDate = shanghaiCal.date(byAdding: .day, value: bDose, to: curDate) ?? curDate
         }
         self.batchDrafts = newBatches
     }
@@ -162,6 +194,7 @@ public struct ProcessingPlanFormView: View {
                 Text(planToEdit != nil ? "加工计划信息已更新" : "加工计划已生成并进入待处理队列")
             }
             .task {
+                defer { self.isLoadingDicts = false }
                 do {
                     async let d1 = ApiClient.shared.fetchDictionaries(type: "ProcessType")
                     async let d2 = ApiClient.shared.fetchDictionaries(type: "NotifyType")
@@ -170,18 +203,21 @@ public struct ProcessingPlanFormView: View {
                     self.notifyTypes = nts
                     
                     if let plan = planToEdit {
-                        self.selectedPrescriptionId = plan.prescriptionId ?? 0
+                        self.selectedPrescriptionId = plan.prescriptionId ?? plan.prescription?.id ?? 0
                         self.processTypeId = plan.processType?.id ?? 0
                         if self.processTypeId == 0, let first = pts.first {
                             self.processTypeId = first.id
                         }
-                        self.totalDose = plan.totalDose != nil ? "\(plan.totalDose!)" : ""
+                        self.totalDose = plan.totalDose != nil ? "\(plan.totalDose!)" : "7"
+                        self.bagCount = "\(plan.bagCount ?? 2)"
+                        self.volumeMl = "\(plan.volumeMl ?? 200)"
                         self.pickupMethod = plan.pickupMethod ?? 0
+                        self.expressAddress = plan.expressAddress ?? ""
                         self.scheduleType = plan.scheduleType ?? 1
-                        self.isUrgent = (plan.priority == 1)
+                        self.isUrgent = (plan.priority ?? 0) > 0
                         self.notifyType = plan.notifyType?.id ?? 0
-                        self.notifyStatus = plan.notifyStatus ?? 1
-                        self.paymentStatus = plan.paymentStatus ?? 0
+                        self.notifyStatus = plan.notifyStatus ?? 0
+                        self.paymentStatus = plan.paymentStatus ?? 1
                         self.usageMethod = plan.usageMethod ?? ""
                         self.processRemark = plan.processRemark ?? ""
                         self.remark = plan.remark ?? ""
@@ -196,10 +232,16 @@ public struct ProcessingPlanFormView: View {
                         if let firstNt = nts.first {
                             self.notifyType = firstNt.id
                         }
+                        if let rxId = initialPrescriptionId, rxId > 0 {
+                            self.initialPrescriptionSnapshot = try? await ApiClient.shared.fetchPrescriptionDetail(id: rxId)
+                        }
                         try await fetchAvailablePrescriptions(keyword: "")
                         autoAllocateBatches()
                     }
-                    self.isLoadingDicts = false
+                } catch is CancellationError {
+                    return
+                } catch let urlErr as URLError where urlErr.code == .cancelled {
+                    return
                 } catch {
                     self.errorMessage = "加载基础数据失败: \(error.localizedDescription)"
                 }
@@ -218,7 +260,9 @@ public struct ProcessingPlanFormView: View {
                 ForEach(availablePrescriptions) { rx in
                     Button(action: {
                         selectedPrescriptionId = rx.id
+                        initialPrescriptionSnapshot = rx
                         showPrescriptionPicker = false
+                        autoAllocateBatches()
                     }) {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
@@ -241,9 +285,14 @@ public struct ProcessingPlanFormView: View {
             .scrollDismissesKeyboard(.immediately)
             .searchable(text: $rxSearchText, prompt: "搜索处方号或患者姓名")
             .onChange(of: rxSearchText) { _, newVal in
+                rxSearchTask?.cancel()
                 let trimmed = newVal.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty {
-                    Task { try? await fetchAvailablePrescriptions(keyword: "") }
+                    rxSearchTask = Task {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard !Task.isCancelled else { return }
+                        try? await fetchAvailablePrescriptions(keyword: "")
+                    }
                     return
                 }
                 
@@ -251,13 +300,17 @@ public struct ProcessingPlanFormView: View {
                 if isPureNumber && trimmed.count < 3 { return }
                 if !isPureNumber && trimmed.count < 2 { return }
                 
-                Task {
+                rxSearchTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
                     try? await fetchAvailablePrescriptions(keyword: trimmed)
                 }
             }
             .onSubmit(of: .search) {
-                Task {
-                    try? await fetchAvailablePrescriptions(keyword: rxSearchText.trimmingCharacters(in: .whitespacesAndNewlines))
+                rxSearchTask?.cancel()
+                let trimmed = rxSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                rxSearchTask = Task {
+                    try? await fetchAvailablePrescriptions(keyword: trimmed)
                 }
             }
             .navigationTitle("选择关联处方")
@@ -284,12 +337,21 @@ public struct ProcessingPlanFormView: View {
                     }
                 }) {
                     HStack {
-                        if selectedPrescriptionId != 0, let rx = availablePrescriptions.first(where: { $0.id == selectedPrescriptionId }) {
+                        if let rx = currentSelectedPrescription {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("\(rx.prescriptionNo ?? "")")
                                     .scaledFont(14, weight: .bold)
                                     .foregroundStyle(Color.ink)
                                 Text("\(rx.patientName ?? "未知") · \(rx.patientPhone ?? "")")
+                                    .scaledFont(12)
+                                    .foregroundStyle(Color.muted)
+                            }
+                        } else if let nestedRx = planToEdit?.prescription {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(nestedRx.prescriptionNo ?? "")")
+                                    .scaledFont(14, weight: .bold)
+                                    .foregroundStyle(Color.ink)
+                                Text("\(nestedRx.customerName ?? "未知") · \(nestedRx.phone ?? "")")
                                     .scaledFont(12)
                                     .foregroundStyle(Color.muted)
                             }
@@ -455,7 +517,7 @@ public struct ProcessingPlanFormView: View {
         if index < batchDrafts.count {
             VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("第\(index + 1)批")
+                Text("第\(draft.batchNo > 0 ? draft.batchNo : index + 1)批")
                     .scaledFont(13, weight: .bold)
                     .foregroundStyle(Color.ink)
                     .frame(minWidth: 46, alignment: .leading)
@@ -604,18 +666,25 @@ public struct ProcessingPlanFormView: View {
     }
 
     private func fetchAvailablePrescriptions(keyword: String) async throws {
-        let formatter = DateFormatter.yyyyMMdd
-        let today = formatter.string(from: Date())
-        
+        let today = DateFormatter.yyyyMMdd.string(from: Date())
         let rx = try await ApiClient.shared.fetchPrescriptions(
-            status: nil,
+            status: 0,
             keyword: keyword,
+            storeId: SessionManager.shared.selectedStoreId,
             createdDate: keyword.isEmpty ? today : nil,
             pageSize: 50
         )
-        self.availablePrescriptions = rx
-        if selectedPrescriptionId == 0, let first = rx.first {
+        try Task.checkCancellation()
+        var merged = rx
+        if let snap = initialPrescriptionSnapshot,
+           selectedPrescriptionId == snap.id,
+           !merged.contains(where: { $0.id == snap.id }) {
+            merged.insert(snap, at: 0)
+        }
+        self.availablePrescriptions = merged
+        if selectedPrescriptionId == 0, let first = merged.first {
             selectedPrescriptionId = first.id
+            initialPrescriptionSnapshot = first
         }
     }
     
@@ -627,67 +696,78 @@ public struct ProcessingPlanFormView: View {
         Task {
             do {
                 if let plan = planToEdit {
+                    let editDecoction = isDecoctionType(id: processTypeId)
                     var payload: [String: Any] = [
                         "processTypeId": processTypeId,
                         "totalDose": Int(totalDose) ?? 7,
                         "pickupMethod": pickupMethod,
+                        "expressAddress": (pickupMethod == 1 || pickupMethod == 2) ? expressAddress : "",
                         "scheduleType": scheduleType,
                         "priority": isUrgent ? 1 : 0,
                         "notifyType": notifyType > 0 ? notifyType : NSNull(),
                         "notifyStatus": notifyStatus,
-                        "paymentStatus": paymentStatus
+                        "paymentStatus": paymentStatus,
+                        "bagCount": editDecoction ? (Int(bagCount) ?? 2) : NSNull(),
+                        "volumeMl": editDecoction ? (Int(volumeMl) ?? 200) : NSNull()
                     ]
-                    if isDecoction {
-                        payload["bagCount"] = Int(bagCount) ?? 2
-                        payload["volumeMl"] = Int(volumeMl) ?? 200
-                    }
                     if !usageMethod.isEmpty { payload["usageMethod"] = usageMethod }
                     if !processRemark.isEmpty { payload["processRemark"] = processRemark }
                     if !remark.isEmpty { payload["remark"] = remark }
                     
                     if scheduleType == 1 {
                         payload["processDate"] = DateFormatter.yyyyMMdd.string(from: processDate)
-                    }
-                    if pickupMethod == 1 || pickupMethod == 2 {
-                        payload["expressAddress"] = expressAddress
+                    } else {
+                        payload["processDate"] = NSNull()
                     }
                     try await ApiClient.shared.updateProcessingPlan(id: plan.id, payload: payload)
                 } else {
-                    let batches = batchDrafts.isEmpty ? [ProcessingBatchDraft(id: UUID(), dose: totalDose, scheduleType: scheduleType, processDate: processDate, isUrgent: isUrgent)] : batchDrafts
-                    
-                    for (i, draft) in batches.enumerated() {
-                        var payload: [String: Any] = [
+                    let startNo = nextBatchStartNo()
+                    let batches = batchDrafts.isEmpty
+                        ? [ProcessingBatchDraft(id: UUID(), batchNo: startNo, dose: totalDose, scheduleType: scheduleType, processDate: processDate, isUrgent: isUrgent)]
+                        : batchDrafts
+
+                    let planPayloads: [[String: Any]] = batches.enumerated().map { index, draft in
+                        let effectiveTypeId = draft.processTypeId != 0 ? draft.processTypeId : processTypeId
+                        let batchDecoction = isDecoctionType(id: effectiveTypeId)
+                        var item: [String: Any] = [
                             "prescriptionId": selectedPrescriptionId,
-                            "processTypeId": draft.processTypeId != 0 ? draft.processTypeId : processTypeId,
-                            "totalDose": Int(draft.dose) ?? 1,
+                            "processTypeId": effectiveTypeId,
+                            "batchNo": draft.batchNo > 0 ? draft.batchNo : (startNo + index),
+                            "totalDose": max(Int(draft.dose) ?? 1, 1),
                             "pickupMethod": pickupMethod,
                             "scheduleType": draft.scheduleType,
                             "priority": draft.isUrgent ? 1 : 0,
                             "notifyType": notifyType > 0 ? notifyType : NSNull(),
                             "notifyStatus": notifyStatus,
-                            "paymentStatus": paymentStatus
+                            "paymentStatus": paymentStatus,
+                            "bagCount": batchDecoction ? (Int(bagCount) ?? 2) : NSNull(),
+                            "volumeMl": batchDecoction ? (Int(volumeMl) ?? 200) : NSNull(),
+                            "processDate": draft.scheduleType == 1 ? DateFormatter.yyyyMMdd.string(from: draft.processDate) : NSNull()
                         ]
-                        if batches.count > 1 {
-                            payload["batchNo"] = i + 1
-                        }
-                        if isDecoction {
-                            payload["bagCount"] = Int(bagCount) ?? 2
-                            payload["volumeMl"] = Int(volumeMl) ?? 200
-                        }
-                        if !usageMethod.isEmpty { payload["usageMethod"] = usageMethod }
-                        if !processRemark.isEmpty { payload["processRemark"] = processRemark }
-                        if !remark.isEmpty { payload["remark"] = remark }
-                        
-                        if draft.scheduleType == 1 {
-                            payload["processDate"] = DateFormatter.yyyyMMdd.string(from: draft.processDate)
-                        }
+                        if !usageMethod.isEmpty { item["usageMethod"] = usageMethod }
+                        if !processRemark.isEmpty { item["processRemark"] = processRemark }
+                        if !remark.isEmpty { item["remark"] = remark }
                         if pickupMethod == 1 || pickupMethod == 2 {
-                            payload["expressAddress"] = expressAddress
+                            item["expressAddress"] = expressAddress
                         }
-                        try await ApiClient.shared.createProcessingPlan(payload: payload)
-                        await MainActor.run {
-                            if !self.batchDrafts.isEmpty {
-                                self.batchDrafts.removeAll(where: { $0.id == draft.id })
+                        return item
+                    }
+
+                    let isStoreStaff = SessionManager.shared.currentUser?.role == 3
+                    if !isStoreStaff {
+                        let batchPayload: [String: Any] = [
+                            "prescriptionMode": "existing",
+                            "prescriptionId": selectedPrescriptionId,
+                            "plans": planPayloads
+                        ]
+                        try await ApiClient.shared.createProcessingPlanBatch(payload: batchPayload)
+                    } else {
+                        for (draft, payload) in zip(batches, planPayloads) {
+                            try await ApiClient.shared.createProcessingPlan(payload: payload)
+                            await MainActor.run {
+                                if !self.batchDrafts.isEmpty {
+                                    self.batchDrafts.removeAll(where: { $0.id == draft.id })
+                                }
                             }
                         }
                     }

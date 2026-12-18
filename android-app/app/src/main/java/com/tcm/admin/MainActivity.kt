@@ -291,9 +291,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun TcmAdminApp() {
     val appContext = LocalContext.current.applicationContext
-    val restoredSession = remember { ApiClient.loadSession(appContext) }
+    val restoredSession = remember {
+        ApiClient.loadSession(appContext)?.also { loaded ->
+            if (loaded.user.optInt("role", -1) == 0) {
+                StoreScope.restore(appContext)
+            }
+        }
+    }
     
     var session by remember { mutableStateOf(restoredSession) }
+    var scannedEquipmentInfo by remember { mutableStateOf<JSONObject?>(null) }
     val initialStart = remember { if (restoredSession != null) Route.Inventory() else Route.Login }
 
     LaunchedEffect(restoredSession) {
@@ -363,11 +370,20 @@ private fun TcmAdminApp() {
                         launchSingleTop = true
                     }
                 } else if (planId.isNotEmpty() && action == "processing_completed") {
+                    val parsedPlanId = planId.toIntOrNull() ?: 0
                     navController.navigate(Route.Processing) {
                         launchSingleTop = true
                     }
-                    navController.navigate(Route.WorkflowOperation(planId, "processing_completed", action)) {
-                        launchSingleTop = true
+                    if (parsedPlanId > 0) {
+                        navController.navigate(
+                            Route.WorkflowOperation(
+                                currentStep = "processing_completed",
+                                action = action,
+                                planId = parsedPlanId,
+                            )
+                        ) {
+                            launchSingleTop = true
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -806,12 +822,12 @@ private fun TcmAdminApp() {
                 }
 
                 composable<Route.Prescriptions> {
-                    MainShell(it.toRoute<Route.Prescriptions>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = prescriptionsListState) {
+                    MainShell(it.toRoute<Route.Prescriptions>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = prescriptionsListState, onScannedEquipmentInfo = { scannedEquipmentInfo = it }) {
                         PrescriptionsScreen(user = session?.user, onNavigate = ::navigateTo, listState = prescriptionsListState)
                     }
                 }
                 composable<Route.E6Imports> {
-                    MainShell(it.toRoute<Route.E6Imports>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = e6ImportsListState.lazyListState) {
+                    MainShell(it.toRoute<Route.E6Imports>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = e6ImportsListState.lazyListState, onScannedEquipmentInfo = { scannedEquipmentInfo = it }) {
                         E6ImportsScreen(user = session?.user, onNavigate = ::navigateTo, listState = e6ImportsListState)
                     }
                 }
@@ -845,22 +861,22 @@ private fun TcmAdminApp() {
                     }
                 }
                 composable<Route.Processing> {
-                    MainShell(it.toRoute<Route.Processing>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = processingListState) {
+                    MainShell(it.toRoute<Route.Processing>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = processingListState, onScannedEquipmentInfo = { scannedEquipmentInfo = it }) {
                         ProcessingScreenV2(user = session?.user, onNavigate = ::navigateTo, listState = processingListState)
                     }
                 }
                 composable<Route.Packages> {
-                    MainShell(it.toRoute<Route.Packages>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = packagesListState) {
+                    MainShell(it.toRoute<Route.Packages>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = packagesListState, onScannedEquipmentInfo = { scannedEquipmentInfo = it }) {
                         PackagesScreen(user = session?.user, onNavigate = ::navigateTo, listState = packagesListState)
                     }
                 }
                 composable<Route.Herbs> {
-                    MainShell(it.toRoute<Route.Herbs>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = herbsListState.lazyListState) {
+                    MainShell(it.toRoute<Route.Herbs>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = herbsListState.lazyListState, onScannedEquipmentInfo = { scannedEquipmentInfo = it }) {
                         HerbsScreen(user = session?.user, onNavigate = ::navigateTo, listState = herbsListState)
                     }
                 }
                 composable<Route.Profile> {
-                    MainShell(it.toRoute<Route.Profile>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, profileScrollState) {
+                    MainShell(it.toRoute<Route.Profile>(), navController, ::switchTab, ::navigateTo, hasAppUpdate, profileScrollState, onScannedEquipmentInfo = { scannedEquipmentInfo = it }) {
                         ProfileScreen(
                             user = session?.user,
                             onOpenDetails = { navigateTo(Route.ProfileDetail) },
@@ -960,7 +976,7 @@ private fun TcmAdminApp() {
 
                 composable<Route.Inventory> { entry ->
                     val route = entry.toRoute<Route.Inventory>()
-                    MainShell(route, navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = inventoryListState) {
+                    MainShell(route, navController, ::switchTab, ::navigateTo, hasAppUpdate, lazyListState = inventoryListState, onScannedEquipmentInfo = { scannedEquipmentInfo = it }) {
                         InventoryScreen(
                             user = session?.user,
                             initialQuery = route.initialQuery,
@@ -1015,7 +1031,10 @@ private fun TcmAdminApp() {
                 }
                 composable<Route.WorkflowOperation> { entry ->
                     val route = entry.toRoute<Route.WorkflowOperation>()
-                    val plan = rememberRouteParam<JSONObject?>(entry, route.argId) { null }
+                    val cachedPlan = if (route.argId.isNotBlank()) {
+                        rememberRouteParam<JSONObject?>(entry, route.argId) { null }
+                    } else null
+                    val plan = cachedPlan ?: route.planId.takeIf { it > 0 }?.let { JSONObject().put("id", it) }
                     if (plan == null) {
                         LaunchedEffect(Unit) { navigateBack() }
                     } else {
@@ -1120,6 +1139,54 @@ private fun TcmAdminApp() {
         }
     }
 }
+
+    scannedEquipmentInfo?.let { equip ->
+        val equipName = equip.optString("name", "设备")
+        val equipType = equip.optString("typeName", "")
+        val equipNo = equip.optString("equipmentNo", "")
+        val statusInt = equip.optInt("status", 1)
+        val currentUsage = equip.optJSONObject("currentUsage")
+        val statusText = when {
+            currentUsage != null -> "使用中"
+            statusInt == 1 -> "正常空闲"
+            statusInt == 2 -> "维护中"
+            statusInt == 0 -> "已停用"
+            else -> "空闲"
+        }
+
+        AlertDialog(
+            onDismissRequest = { scannedEquipmentInfo = null },
+            title = { Text(equipName, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (equipType.isNotBlank()) {
+                        Text("设备类型：$equipType", fontSize = 14.sp, color = Ink)
+                    }
+                    if (equipNo.isNotBlank()) {
+                        Text("设备编号：$equipNo", fontSize = 14.sp, color = Ink)
+                    }
+                    Text("当前状态：$statusText", fontSize = 14.sp, color = Ink)
+                    Text("该设备当前无正在运行的加工任务，可在加工管理中分配使用。", fontSize = 13.sp, color = Muted)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scannedEquipmentInfo = null
+                        switchTab(Route.Processing)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Primary),
+                ) {
+                    Text("前往加工管理")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { scannedEquipmentInfo = null }) {
+                    Text("关闭")
+                }
+            },
+        )
+    }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -1447,6 +1514,7 @@ private fun MainShell(
     showUpdateBadge: Boolean,
     scrollState: ScrollState? = null,
     lazyListState: LazyListState? = null,
+    onScannedEquipmentInfo: (JSONObject) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     // Always derive the active route from the NavController's live backstack so that
@@ -1465,7 +1533,6 @@ private fun MainShell(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val drawerWidth = 280.dp
-    var scannedEquipmentInfo by remember { mutableStateOf<JSONObject?>(null) }
     var scanResolving by remember { mutableStateOf(false) }
 
     val scannerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -1513,11 +1580,11 @@ private fun MainShell(
                                         Toast.makeText(context, "已定位到设备【${equip.optString("name")}】当前加工计划", Toast.LENGTH_SHORT).show()
                                     } else {
                                         onSwitchTab(Route.Processing)
-                                        scannedEquipmentInfo = equip
+                                        onScannedEquipmentInfo(equip)
                                     }
                                 } else {
                                     onSwitchTab(Route.Processing)
-                                    scannedEquipmentInfo = equip
+                                    onScannedEquipmentInfo(equip)
                                 }
                             } else {
                                 Toast.makeText(context, "未找到对应设备信息", Toast.LENGTH_SHORT).show()
@@ -1690,54 +1757,6 @@ private fun MainShell(
                 }
             }
         }
-    }
-
-    scannedEquipmentInfo?.let { equip ->
-        val equipName = equip.optString("name", "设备")
-        val equipType = equip.optString("typeName", "")
-        val equipNo = equip.optString("equipmentNo", "")
-        val statusInt = equip.optInt("status", 1)
-        val currentUsage = equip.optJSONObject("currentUsage")
-        val statusText = when {
-            currentUsage != null -> "使用中"
-            statusInt == 1 -> "正常空闲"
-            statusInt == 2 -> "维护中"
-            statusInt == 0 -> "已停用"
-            else -> "空闲"
-        }
-
-        AlertDialog(
-            onDismissRequest = { scannedEquipmentInfo = null },
-            title = { Text(equipName, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (equipType.isNotBlank()) {
-                        Text("设备类型：$equipType", fontSize = 14.sp, color = Ink)
-                    }
-                    if (equipNo.isNotBlank()) {
-                        Text("设备编号：$equipNo", fontSize = 14.sp, color = Ink)
-                    }
-                    Text("当前状态：$statusText", fontSize = 14.sp, color = Ink)
-                    Text("该设备当前无正在运行的加工任务，可在加工管理中分配使用。", fontSize = 13.sp, color = Muted)
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        scannedEquipmentInfo = null
-                        onSwitchTab(Route.Processing)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Primary),
-                ) {
-                    Text("前往加工管理")
-                }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { scannedEquipmentInfo = null }) {
-                    Text("关闭")
-                }
-            },
-        )
     }
 }
 

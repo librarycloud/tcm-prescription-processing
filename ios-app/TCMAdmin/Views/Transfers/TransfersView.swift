@@ -276,7 +276,7 @@ public struct TransfersView: View {
                                         }
                                         .padding(.top, 4)
                                         
-                                        if item.outboundStatus == 0 {
+                                        if item.outboundStatus == 0 && item.status != 2 && item.status != 3 {
                                             Text("提示：调出方尚未确认出库")
                                                 .scaledFont(12)
                                                 .foregroundStyle(Color.warning)
@@ -423,6 +423,7 @@ public struct TransferFormView: View {
     @State private var itemQuantity: String = "1"
     @State private var itemUnit: String = "件"
     @State private var isBusy = false
+    @State private var isPreviewing = false
     @State private var errorMessage: String? = nil
     
     public init(stores: [StoreItem], onSaved: @escaping () -> Void) {
@@ -438,10 +439,35 @@ public struct TransferFormView: View {
         SessionManager.shared.currentUser?.store?.id ?? 0
     }
     
+    private var parsedQuantity: Double {
+        let normalized = itemQuantity
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        return Double(normalized) ?? 0.0
+    }
+
+    private var fromStoreName: String {
+        stores.first(where: { $0.id == fromStoreId })?.name ?? "调出门店"
+    }
+
+    private var toStoreName: String {
+        stores.first(where: { $0.id == toStoreId })?.name
+            ?? (toStoreId == userStoreId ? SessionManager.shared.currentUser?.store?.name : nil)
+            ?? "调入门店"
+    }
+
+    private var todayDateString: String {
+        DateFormatter.yyyyMMdd.string(from: Date())
+    }
+
+    private var trimmedExpectedReturnDate: String {
+        expectedReturnDate.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var isValid: Bool {
         fromStoreId >= 0 && toStoreId >= 0 && fromStoreId != toStoreId &&
         !itemName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        (Double(itemQuantity) ?? 0.0) > 0 &&
+        parsedQuantity > 0 &&
         !isBusy
     }
     
@@ -449,116 +475,10 @@ public struct TransferFormView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    AppCard(padding: 16) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            SectionHeader(title: "新建门店调拨", subtitle: "选择出入库门店与物品清单")
-                            
-                            Divider().foregroundStyle(Color.cardBorder)
-                            
-                            // 调出门店 (提供方)
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("调出门店 (提供方) *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
-                                        let availableFrom = isSuperAdmin ? stores.filter { $0.id != toStoreId } : stores.filter { $0.id != userStoreId }
-                                        ForEach(availableFrom) { s in
-                                            SegmentedButton(label: s.name, isSelected: fromStoreId == s.id) {
-                                                fromStoreId = s.id
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            
-                            // 调入门店 (申请方)
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("调入门店 (申请方) *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
-                                if !isSuperAdmin && userStoreId > 0 {
-                                    let myStoreName = stores.first(where: { $0.id == userStoreId })?.name ?? SessionManager.shared.currentUser?.store?.name ?? "当前门店"
-                                    Text(myStoreName)
-                                        .scaledFont(13, weight: .bold)
-                                        .foregroundStyle(Color.appPrimary)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .background(Color.appPrimary.opacity(0.1))
-                                        .clipShape(Capsule())
-                                        .overlay(Capsule().stroke(Color.appPrimary.opacity(0.3), lineWidth: 1))
-                                } else {
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 8) {
-                                            let availableTo = stores.filter { $0.id != fromStoreId }
-                                            ForEach(availableTo) { s in
-                                                SegmentedButton(label: s.name, isSelected: toStoreId == s.id) {
-                                                    toStoreId = s.id
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            
-                            // 预计归还日期
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("预计归还日期 (YYYY-MM-DD)").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
-                                TextField("例如：2026-09-23", text: $expectedReturnDate)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 44)
-                                    .background(Color.surface)
-                                    .clipShape(.rect(cornerRadius: 8))
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
-                            }
-                            
-                            Divider().foregroundStyle(Color.cardBorder)
-                            
-                            Text("调拨物资信息").scaledFont(14, weight: .bold).foregroundStyle(Color.ink)
-                            
-                            // 物品名称
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("物品名称 *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
-                                TextField("输入物资名称", text: $itemName)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 44)
-                                    .background(Color.surface)
-                                    .clipShape(.rect(cornerRadius: 8))
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
-                            }
-                            
-                            // 规格
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("规格（可选）").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
-                                TextField("如：500g/包", text: $itemSpecification)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 44)
-                                    .background(Color.surface)
-                                    .clipShape(.rect(cornerRadius: 8))
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
-                            }
-                            
-                            // 数量与单位
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text("数量 *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
-                                    TextField("数量", text: $itemQuantity)
-                                        .keyboardType(.decimalPad)
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 44)
-                                        .background(Color.surface)
-                                        .clipShape(.rect(cornerRadius: 8))
-                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
-                                        .expandTapTarget()
-                                }
-                                
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text("单位").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
-                                    TextField("如：盒、件", text: $itemUnit)
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 44)
-                                        .background(Color.surface)
-                                        .clipShape(.rect(cornerRadius: 8))
-                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
-                                }
-                            }
-                        }
+                    if isPreviewing {
+                        previewContent
+                    } else {
+                        formContent
                     }
                     
                     if let error = errorMessage {
@@ -570,26 +490,58 @@ public struct TransferFormView: View {
                         }
                     }
                     
-                    Button(action: createAction) {
-                        HStack {
-                            if isBusy {
-                                ProgressView().progressViewStyle(CircularProgressViewStyle(tint: .white))
+                    if isPreviewing {
+                        HStack(spacing: 12) {
+                            Button(action: {
+                                errorMessage = nil
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isPreviewing = false
+                                }
+                            }) {
+                                Text("返回修改")
+                                    .scaledFont(15, weight: .bold)
+                                    .foregroundStyle(Color.appPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 48)
+                                    .background(Color.surface)
+                                    .clipShape(.rect(cornerRadius: 10))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.appPrimary, lineWidth: 1))
                             }
-                            Text(isBusy ? "正在创建..." : "确认创建调拨")
+                            .disabled(isBusy)
+
+                            Button(action: createAction) {
+                                HStack {
+                                    if isBusy {
+                                        ProgressView().progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                    }
+                                    Text(isBusy ? "正在创建..." : "确认创建调拨")
+                                        .scaledFont(15, weight: .bold)
+                                        .foregroundStyle(Color.white)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(isValid ? Color.appPrimary : Color.appPrimary.opacity(0.4))
+                                .clipShape(.rect(cornerRadius: 10))
+                            }
+                            .disabled(!isValid)
+                        }
+                    } else {
+                        Button(action: enterPreview) {
+                            Text("预览调拨单")
                                 .scaledFont(15, weight: .bold)
                                 .foregroundStyle(Color.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(isValid ? Color.appPrimary : Color.appPrimary.opacity(0.4))
+                                .clipShape(.rect(cornerRadius: 10))
                         }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background(isValid ? Color.appPrimary : Color.appPrimary.opacity(0.4))
-                        .clipShape(.rect(cornerRadius: 10))
+                        .disabled(!isValid)
                     }
-                    .disabled(!isValid)
                 }
                 .padding(16)
             }
             .background(Color.pageBackground.ignoresSafeArea(.all))
-            .navigationTitle("新建调拨")
+            .navigationTitle(isPreviewing ? "调拨单预览" : "新建调拨")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -617,6 +569,199 @@ public struct TransferFormView: View {
             }
         }
     }
+
+    @ViewBuilder
+    private var formContent: some View {
+        AppCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeader(title: "新建门店调拨", subtitle: "选择出入库门店与物品清单")
+                
+                Divider().foregroundStyle(Color.cardBorder)
+                
+                // 调出门店 (提供方)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("调出门店 (提供方) *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            let availableFrom = isSuperAdmin ? stores.filter { $0.id != toStoreId } : stores.filter { $0.id != userStoreId }
+                            ForEach(availableFrom) { s in
+                                SegmentedButton(label: s.name, isSelected: fromStoreId == s.id) {
+                                    fromStoreId = s.id
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                // 调入门店 (申请方)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("调入门店 (申请方) *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
+                    if !isSuperAdmin && userStoreId > 0 {
+                        let myStoreName = stores.first(where: { $0.id == userStoreId })?.name ?? SessionManager.shared.currentUser?.store?.name ?? "当前门店"
+                        Text(myStoreName)
+                            .scaledFont(13, weight: .bold)
+                            .foregroundStyle(Color.appPrimary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Color.appPrimary.opacity(0.1))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(Color.appPrimary.opacity(0.3), lineWidth: 1))
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                let availableTo = stores.filter { $0.id != fromStoreId }
+                                ForEach(availableTo) { s in
+                                    SegmentedButton(label: s.name, isSelected: toStoreId == s.id) {
+                                        toStoreId = s.id
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                // 预计归还日期
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("预计归还日期 (YYYY-MM-DD)").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
+                    TextField("例如：2026-09-23", text: $expectedReturnDate)
+                        .padding(.horizontal, 12)
+                        .frame(height: 44)
+                        .background(Color.surface)
+                        .clipShape(.rect(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
+                }
+                
+                Divider().foregroundStyle(Color.cardBorder)
+                
+                Text("调拨物资信息").scaledFont(14, weight: .bold).foregroundStyle(Color.ink)
+                
+                // 物品名称
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("物品名称 *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
+                    TextField("输入物资名称", text: $itemName)
+                        .padding(.horizontal, 12)
+                        .frame(height: 44)
+                        .background(Color.surface)
+                        .clipShape(.rect(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
+                }
+                
+                // 规格
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("规格（可选）").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
+                    TextField("如：500g/包", text: $itemSpecification)
+                        .padding(.horizontal, 12)
+                        .frame(height: 44)
+                        .background(Color.surface)
+                        .clipShape(.rect(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
+                }
+                
+                // 数量与单位
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("数量 *").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
+                        TextField("数量", text: $itemQuantity)
+                            .keyboardType(.decimalPad)
+                            .padding(.horizontal, 12)
+                            .frame(height: 44)
+                            .background(Color.surface)
+                            .clipShape(.rect(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
+                            .expandTapTarget()
+                    }
+                    
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("单位").scaledFont(13, weight: .medium).foregroundStyle(Color.ink)
+                        TextField("如：盒、件", text: $itemUnit)
+                            .padding(.horizontal, 12)
+                            .frame(height: 44)
+                            .background(Color.surface)
+                            .clipShape(.rect(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var previewContent: some View {
+        let trimmedUnit = itemUnit.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayUnit = trimmedUnit.isEmpty ? "件" : trimmedUnit
+        let trimmedSpec = itemSpecification.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = itemName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        AppCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(title: "请核对调拨信息", subtitle: "确认无误后将发送至调出门店确认")
+
+                HStack {
+                    Text(fromStoreName)
+                        .scaledFont(14, weight: .bold)
+                        .foregroundStyle(Color.ink)
+                    Image(systemName: "arrow.right")
+                        .foregroundStyle(Color.appPrimary)
+                        .scaledFont(13)
+                        .padding(.horizontal, 6)
+                    Text(toStoreName)
+                        .scaledFont(14, weight: .bold)
+                        .foregroundStyle(Color.ink)
+                    Spacer()
+                }
+                .padding(12)
+                .background(Color.surface)
+                .clipShape(.rect(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
+
+                InfoRowItem(label: "调出门店", value: fromStoreName)
+                InfoRowItem(label: "调入门店", value: toStoreName)
+                InfoRowItem(label: "调拨日期", value: todayDateString)
+                InfoRowItem(label: "预计归还", value: trimmedExpectedReturnDate.isEmpty ? "-" : trimmedExpectedReturnDate)
+            }
+        }
+
+        AppCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "调拨明细 (1 项)")
+                Divider().foregroundStyle(Color.cardBorder)
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(trimmedName)
+                            .scaledFont(15, weight: .bold)
+                            .foregroundStyle(Color.ink)
+                        if !trimmedSpec.isEmpty {
+                            Text("规格：\(trimmedSpec)")
+                                .scaledFont(12)
+                                .foregroundStyle(Color.muted)
+                        }
+                    }
+                    Spacer()
+                    Text("\(String(format: "%g", parsedQuantity)) \(displayUnit)")
+                        .scaledFont(16, weight: .bold)
+                        .foregroundStyle(Color.appPrimary)
+                }
+            }
+        }
+    }
+
+    private func enterPreview() {
+        HapticManager.shared.impact()
+        hideKeyboard()
+        let dateStr = trimmedExpectedReturnDate
+        guard DateFormatter.yyyyMMdd.date(from: dateStr) != nil else {
+            errorMessage = "请输入正确的预计归还日期 (YYYY-MM-DD)"
+            return
+        }
+        if dateStr < todayDateString {
+            errorMessage = "预计归还日期不能早于调拨日期"
+            return
+        }
+        errorMessage = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isPreviewing = true
+        }
+    }
     
     private func createAction() {
         HapticManager.shared.impact()
@@ -626,7 +771,7 @@ public struct TransferFormView: View {
         
         Task {
             do {
-                let qty = Double(itemQuantity) ?? 1.0
+                let qty = parsedQuantity > 0 ? parsedQuantity : 1.0
                 let itemObj: [String: Any] = [
                     "itemName": itemName.trimmingCharacters(in: .whitespacesAndNewlines),
                     "specification": itemSpecification.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -634,15 +779,11 @@ public struct TransferFormView: View {
                     "unit": itemUnit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "件" : itemUnit.trimmingCharacters(in: .whitespacesAndNewlines)
                 ]
                 
-                let formatter = DateFormatter()
-                formatter.dateFormat = "yyyy-MM-dd"
-                let todayStr = formatter.string(from: Date())
-                
                 let payload: [String: Any] = [
                     "fromStoreId": fromStoreId,
                     "toStoreId": toStoreId,
-                    "transferDate": todayStr,
-                    "expectedReturnDate": expectedReturnDate.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "transferDate": todayDateString,
+                    "expectedReturnDate": trimmedExpectedReturnDate,
                     "items": [itemObj]
                 ]
                 
@@ -813,10 +954,11 @@ public struct TransferDetailView: View {
                     AppCard(padding: 16) {
                         VStack(alignment: .leading, spacing: 10) {
                             let confirmed = item.outboundStatus == 1
+                            let isCancelled = item.status == 3
                             InfoRowItem(
                                 label: "调出状态",
-                                value: confirmed ? "已确认调出" : "待确认调出",
-                                valueColor: confirmed ? .success : .warning,
+                                value: confirmed ? "已确认调出" : (isCancelled ? "未确认调出（已取消）" : "待确认调出"),
+                                valueColor: confirmed ? .success : (isCancelled ? .muted : .warning),
                                 isBold: true
                             )
                             if confirmed {
@@ -1211,6 +1353,7 @@ struct TransferReturnSheet: View {
     let onSuccess: () -> Void
     
     @State private var isBusy = false
+    @State private var isPreviewing = false
     @State private var errorMessage: String? = nil
     
     init(item: TransferItemModel, transferId: Int, recordId: Int?, qty: String, date: Date, remark: String, onDismiss: @escaping () -> Void, onSuccess: @escaping () -> Void) {

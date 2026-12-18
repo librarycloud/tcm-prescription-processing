@@ -12,7 +12,12 @@ internal sealed class Route {
     @Serializable data class PrescriptionEdit(val argId: String) : Route()
     @Serializable object Processing : Route()
     @Serializable data class ProcessingPlanForm(val argId: String) : Route()
-    @Serializable data class WorkflowOperation(val argId: String, val currentStep: String, val action: String) : Route()
+    @Serializable data class WorkflowOperation(
+        val argId: String = "",
+        val currentStep: String = "",
+        val action: String = "",
+        val planId: Int = 0,
+    ) : Route()
     @Serializable object Packages : Route()
     @Serializable data class PackageDetail(val argId: String) : Route()
     @Serializable data class PackageForm(val argId: String) : Route()

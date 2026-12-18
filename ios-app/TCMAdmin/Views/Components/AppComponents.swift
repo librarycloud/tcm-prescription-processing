@@ -14,11 +14,11 @@ func downsampledImage(from data: Data, maxPixelSize: CGFloat) -> UIImage? {
     return UIImage(cgImage: image)
 }
 
-nonisolated func jpegDataForUpload(
+private nonisolated func encodeJpegData(
     from cgImage: CGImage,
     orientation: CGImagePropertyOrientation,
-    maxPixelSize: CGFloat = 5712,
-    quality: CGFloat = 0.85
+    maxPixelSize: CGFloat,
+    quality: CGFloat
 ) -> Data? {
     let sourceWidth = CGFloat(cgImage.width)
     let sourceHeight = CGFloat(cgImage.height)
@@ -65,6 +65,30 @@ nonisolated func jpegDataForUpload(
     CGImageDestinationAddImage(destination, outputImage, properties as CFDictionary)
     guard CGImageDestinationFinalize(destination) else { return nil }
     return outputData as Data
+}
+
+nonisolated func jpegDataForUpload(
+    from cgImage: CGImage,
+    orientation: CGImagePropertyOrientation,
+    maxPixelSize: CGFloat = 5712,
+    quality: CGFloat = 0.85,
+    maxBytes: Int = 5 * 1024 * 1024
+) -> Data? {
+    let dimensionSteps = [maxPixelSize, min(maxPixelSize, 3200), min(maxPixelSize, 2048)]
+    let qualitySteps = [quality, min(quality, 0.7), min(quality, 0.5), 0.35, 0.2]
+    var lastData: Data? = nil
+
+    for dim in dimensionSteps {
+        for q in qualitySteps {
+            if let data = encodeJpegData(from: cgImage, orientation: orientation, maxPixelSize: dim, quality: q) {
+                lastData = data
+                if data.count <= maxBytes {
+                    return data
+                }
+            }
+        }
+    }
+    return lastData
 }
 
 func cgImagePropertyOrientation(from orientation: UIImage.Orientation) -> CGImagePropertyOrientation {

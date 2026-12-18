@@ -5,6 +5,7 @@ import CryptoKit
 public enum ApiError: LocalizedError {
     case invalidURL
     case invalidResponse(statusCode: Int, message: String)
+    case equipmentOccupied(message: String, planId: Int, planCode: String, customerName: String)
     case unauthorized
     case decodingError(Error)
     case networkError(Error)
@@ -13,6 +14,7 @@ public enum ApiError: LocalizedError {
         switch self {
         case .invalidURL: return "无效的请求地址"
         case .invalidResponse(_, let message): return message
+        case .equipmentOccupied(let message, _, _, _): return message
         case .unauthorized: return "登录已过期，请重新登录"
         case .decodingError(let error): return "数据解析失败: \(error.localizedDescription)"
         case .networkError(let error):
@@ -467,8 +469,7 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
         }
         
         guard (200...299).contains(httpResponse.statusCode) else {
-            let errorMsg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String ?? "请求失败 (\(httpResponse.statusCode))"
-            throw ApiError.invalidResponse(statusCode: httpResponse.statusCode, message: errorMsg)
+            throw parseHttpError(statusCode: httpResponse.statusCode, data: data, fallbackPrefix: "请求失败")
         }
         
         // 解析标准响应体: { code: 0, data: ..., message: "..." }
@@ -573,11 +574,29 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
         }
         
         guard (200...299).contains(httpResponse.statusCode) else {
-            let errorMsg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String ?? "请求失败 (\(httpResponse.statusCode))"
-            throw ApiError.invalidResponse(statusCode: httpResponse.statusCode, message: errorMsg)
+            throw parseHttpError(statusCode: httpResponse.statusCode, data: data, fallbackPrefix: "请求失败")
         }
         
         return data
+    }
+
+    private func parseHttpError(statusCode: Int, data: Data, fallbackPrefix: String) -> ApiError {
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let errorMsg = json?["message"] as? String ?? "\(fallbackPrefix) (\(statusCode))"
+        if statusCode == 409 {
+            let nestedData = json?["data"] as? [String: Any]
+            let occ = (json?["occupyingPlan"] as? [String: Any]) ?? (nestedData?["occupyingPlan"] as? [String: Any])
+            if let occ = occ {
+                let planId = (occ["id"] as? Int) ?? (occ["processingPlanId"] as? Int) ?? 0
+                let planCode = (occ["planCode"] as? String) ?? ""
+                let rx = occ["prescription"] as? [String: Any]
+                let customerName = (occ["customerName"] as? String) ?? (rx?["customerName"] as? String) ?? ""
+                if planId > 0 || !planCode.isEmpty {
+                    return .equipmentOccupied(message: errorMsg, planId: planId, planCode: planCode, customerName: customerName)
+                }
+            }
+        }
+        return .invalidResponse(statusCode: statusCode, message: errorMsg)
     }
     
     // MARK: - 1. 认证接口
@@ -716,12 +735,11 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
     }
     
     public func fetchProcessingPlanByScan(code: String) async throws -> ProcessingPlanItem {
-        let cleanCode = code.replacingOccurrences(of: "TCM:PLAN:1:", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let list = try await fetchProcessingPlans(view: "all", keyword: cleanCode, page: 1, pageSize: 1)
-        guard let plan = list.first else {
-            throw ApiError.invalidResponse(statusCode: 404, message: "未找到对应加工计划")
-        }
-        return plan
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await request(
+            path: "/admin/processing-plans/by-scan",
+            queryParams: ["code": trimmed]
+        )
     }
     
     // MARK: - 4. 包裹管理接口
@@ -878,14 +896,23 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
     }
     
     // MARK: - 10. 商品盘点
-    public func fetchStocktakings(storeId: Int? = nil, page: Int = 1, pageSize: Int = 20) async throws -> [StocktakingModel] {
+    public func fetchStocktakingsPage(storeId: Int? = nil, page: Int = 1, pageSize: Int = 20) async throws -> (list: [StocktakingModel], total: Int, pages: Int) {
         var params: [String: String] = ["page": "\(page)", "pageSize": "\(pageSize)"]
         if let st = storeId { params["storeId"] = "\(st)" }
         struct PagedCheck: Decodable {
             let list: [StocktakingModel]?
+            let pagination: StocktakingPaginationModel?
         }
         let res: PagedCheck = try await request(path: "/admin/yd-goods-check", queryParams: params)
-        return res.list ?? []
+        return (
+            list: res.list ?? [],
+            total: res.pagination?.total ?? (res.list?.count ?? 0),
+            pages: max(1, res.pagination?.pages ?? 1)
+        )
+    }
+
+    public func fetchStocktakings(storeId: Int? = nil, page: Int = 1, pageSize: Int = 20) async throws -> [StocktakingModel] {
+        return try await fetchStocktakingsPage(storeId: storeId, page: page, pageSize: pageSize).list
     }
     
     // MARK: - 11. 差异商品与统计
@@ -952,13 +979,20 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
         let _: EmptyResponse = try await request(path: "/admin/processing-plans/\(id)/transition", method: "POST", body: body)
     }
     
-    public func delayPlan(id: Int, days: Int = 1) async throws {
-        let calendar = Calendar.current
+    private func shanghaiDateString(addingDays days: Int) -> String {
+        let shanghaiTz = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = shanghaiTz
         let targetDate = calendar.date(byAdding: .day, value: days, to: Date()) ?? Date()
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
-        let dateStr = formatter.string(from: targetDate)
-        
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = shanghaiTz
+        return formatter.string(from: targetDate)
+    }
+
+    public func delayPlan(id: Int, days: Int = 1) async throws {
+        let dateStr = shanghaiDateString(addingDays: days)
         let body: [String: Any] = [
             "scheduleType": 1,
             "processDate": dateStr,
@@ -1014,21 +1048,17 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
         }
         let delegate = UploadProgressDelegate(onProgress: onProgress)
         
-        // 1. 尝试获取直传策略
-        struct StrategyEnvelope: Decodable {
-            let data: StrategyData?
-            struct StrategyData: Decodable {
-                let uploadUrl: String?
-                let storagePath: String?
-            }
+        // 1. 尝试获取直传策略 (request<T> 已自动解包顶层 data)
+        struct StrategyData: Decodable {
+            let uploadUrl: String?
+            let storagePath: String?
         }
-        var strategyData: StrategyEnvelope.StrategyData? = nil
+        var strategyData: StrategyData? = nil
         do {
-            let strategyRes: StrategyEnvelope = try await self.request(
+            strategyData = try await self.request(
                 path: "/admin/upload/strategy",
                 queryParams: ["category": category, "filename": fileName, "mimeType": mimeType]
             )
-            strategyData = strategyRes.data
         } catch {
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
                 throw CancellationError()
@@ -1118,7 +1148,12 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
             let errorMsg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String ?? "上传失败 (\(httpRes.statusCode))"
             throw ApiError.invalidResponse(statusCode: httpRes.statusCode, message: errorMsg)
         }
-        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let bodyJson = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        if let code = bodyJson["code"] as? Int, code != 0 {
+            let msg = bodyJson["message"] as? String ?? "上传业务处理失败"
+            throw ApiError.invalidResponse(statusCode: code, message: msg)
+        }
+        return bodyJson
     }
     
     public func requestBytes(path: String) async throws -> Data {
@@ -1462,13 +1497,19 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
     }
     
     // MARK: - 补充接口 (用于替换 Mock 数据)
-    public func fetchEquipmentByCode(code: String) async throws -> EquipmentModel? {
+    public func fetchEquipmentByCode(code: String, storeId: Int? = nil) async throws -> EquipmentModel? {
         struct PagedList: Decodable {
             let list: [EquipmentModel]?
         }
+        let isSuperAdmin = await MainActor.run { SessionManager.shared.currentUser?.role == 0 }
+        let selectedStoreId = await MainActor.run { storeId ?? SessionManager.shared.selectedStoreId }
+        var params: [String: String] = ["keyword": code]
+        if isSuperAdmin, let st = selectedStoreId {
+            params["storeId"] = "\(st)"
+        }
         let res: PagedList = try await request(
             path: "/admin/processing-equipment",
-            queryParams: ["keyword": code]
+            queryParams: params
         )
         return res.list?.first
     }
@@ -1492,12 +1533,23 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
         return try await request(path: "/admin/yd-goods-check/\(checkId)/candidates", queryParams: qp)
     }
     
-    public func addGoodsCheckItem(checkId: Int, productId: Int, quantity: Double, locationCode: String? = nil, batchNo: String? = nil) async throws {
+    public func addGoodsCheckItem(
+        checkId: Int,
+        productId: Int,
+        quantity: Double,
+        itemId: Int? = nil,
+        locationCode: String? = nil,
+        locationName: String? = nil,
+        countLocationCode: String? = nil,
+        countLocationName: String? = nil,
+        batchNo: String? = nil
+    ) async throws {
         var body: [String: Any] = ["productId": productId, "firstCountQty": quantity]
-        if let loc = locationCode {
-            body["locationCode"] = loc
-            body["locationName"] = loc
-        }
+        if let itemId = itemId { body["itemId"] = itemId }
+        if let loc = locationCode { body["locationCode"] = loc }
+        if let locName = locationName { body["locationName"] = locName }
+        if let clc = countLocationCode { body["countLocationCode"] = clc }
+        if let cln = countLocationName { body["countLocationName"] = cln }
         if let b = batchNo { body["batchNo"] = b }
         struct EmptyResponse: Decodable {}
         let _: EmptyResponse = try await request(path: "/admin/yd-goods-check/\(checkId)/items", method: "POST", body: body)
@@ -1509,14 +1561,9 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
         let _: EmptyResponse = try await request(path: "/admin/yd-goods-check/items/\(itemId)/recount", method: "PUT", body: body)
     }
     
-    public func updateGoodsCheckLocation(itemId: Int, batchNo: String?, locationCode: String?) async throws {
-        var body: [String: Any] = [:]
-        if let b = batchNo { body["batchNo"] = b }
-        if let l = locationCode {
-            body["locationCode"] = l
-            body["locationName"] = l
-            body["countLocationName"] = l
-        }
+    public func updateGoodsCheckLocation(itemId: Int, locationCode: String?) async throws {
+        let trimmed = (locationCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let body: [String: Any] = ["countLocationCode": trimmed]
         struct EmptyResponse: Decodable {}
         let _: EmptyResponse = try await request(path: "/admin/yd-goods-check/items/\(itemId)/location", method: "PUT", body: body)
     }
@@ -1542,6 +1589,21 @@ public final class ApiClient: NSObject, URLSessionTaskDelegate {
     public func createProcessingPlan(payload: [String: Any]) async throws {
         struct EmptyResponse: Decodable {}
         let _: EmptyResponse = try await request(path: "/admin/processing-plans", method: "POST", body: payload)
+    }
+
+    public func createProcessingPlanBatch(payload: [String: Any]) async throws {
+        struct EmptyResponse: Decodable {}
+        let _: EmptyResponse = try await request(path: "/admin/processing-plans/batch", method: "POST", body: payload)
+    }
+
+    public func receiveProcessingNotice(id: Int, daysFromToday: Int = 0) async throws {
+        struct EmptyResponse: Decodable {}
+        let body: [String: Any] = ["processDate": shanghaiDateString(addingDays: daysFromToday)]
+        let _: EmptyResponse = try await request(
+            path: "/admin/processing-plans/\(id)/receive-notice",
+            method: "POST",
+            body: body
+        )
     }
     
     // MARK: - 基础字典与医生接口

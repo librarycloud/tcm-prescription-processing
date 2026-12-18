@@ -1,6 +1,14 @@
 import SwiftUI
 import PhotosUI
 
+fileprivate struct OccupiedEquipmentTarget: Equatable {
+    let planId: Int
+    let planCode: String
+    let patientName: String
+    let equipmentName: String
+    let equipmentNo: String
+}
+
 @MainActor
 public struct WorkflowOperationView: View {
     public let planId: Int
@@ -14,7 +22,8 @@ public struct WorkflowOperationView: View {
     @State private var errorMessage: String? = nil
     
     // 照片相关状态
-    @State private var selectedPhotoData: Data? = nil
+    @State private var cachedPhotoUIImage: UIImage? = nil
+    @State private var viewPhotoTask: Task<Void, Never>? = nil
     @State private var isShowingPhoto = false
     @State private var isShowingCamera = false
     @State private var selectedPhotoItem: PhotosPickerItem? = nil
@@ -41,7 +50,7 @@ public struct WorkflowOperationView: View {
     
     // 设备占用提示
     @State private var showOccupiedDialog = false
-    @State private var occupiedEquipmentInfo: EquipmentModel? = nil
+    @State private var occupiedEquipmentInfo: OccupiedEquipmentTarget? = nil
     @State private var currentTaskID: UUID = UUID()
     
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -59,9 +68,17 @@ public struct WorkflowOperationView: View {
     }
     
     private var isDecoction: Bool {
-        workflow?.isDecoction == true ||
-        workflow?.processType?.name.contains("煎") == true ||
-        workflow?.processType?.code == "DECOCTION"
+        let code = workflow?.processType?.code?.uppercased()
+        let name = workflow?.processType?.name ?? ""
+        return workflow?.isDecoction == true ||
+            code == "DECOCTION" ||
+            code == "PASTE" ||
+            name.contains("煎") ||
+            name.contains("膏")
+    }
+
+    private var isProcessingFinished: Bool {
+        [2, 3, 4].contains(status)
     }
     
     private var currentStage: Int {
@@ -119,26 +136,26 @@ public struct WorkflowOperationView: View {
     }
     
     private var dispensingTimeLabel: String {
-        let isCompleted = status == 2 || !photos.isEmpty
+        let isCompleted = isProcessingFinished || !photos.isEmpty
         if isCompleted && !dispensingCompletedAt.isEmpty { return dispensingCompletedAt }
         if status == 1 && !dispensingStartedAt.isEmpty { return dispensingStartedAt }
         return ""
     }
     
     private var soakingTimeLabel: String {
-        if status == 2 { return latestStageCompletedAt(3) }
+        if isProcessingFinished { return latestStageCompletedAt(3) }
         if !activeSoakings.isEmpty { return earliestStageStartedAt(3) }
         return ""
     }
     
     private var decoctionTimeLabel: String {
-        if status == 2 { return latestStageCompletedAt(4) }
+        if isProcessingFinished { return latestStageCompletedAt(4) }
         if !activeDecoctions.isEmpty { return earliestStageStartedAt(4) }
         return ""
     }
     
     private var packagingTimeLabel: String {
-        if status == 2 { return latestStageCompletedAt(5) }
+        if isProcessingFinished { return latestStageCompletedAt(5) }
         if !activePackagings.isEmpty { return earliestStageStartedAt(5) }
         return ""
     }
@@ -240,7 +257,7 @@ public struct WorkflowOperationView: View {
                 ZStack {
                     Color.black.ignoresSafeArea()
                     
-                    if let photoData = selectedPhotoData, let uiImage = downsampledImage(from: photoData, maxPixelSize: 5712) {
+                    if let uiImage = cachedPhotoUIImage {
                         ZoomableImageView(image: uiImage)
                             .ignoresSafeArea()
                     } else {
@@ -253,8 +270,10 @@ public struct WorkflowOperationView: View {
                         HStack {
                             Spacer()
                             Button(action: {
+                                viewPhotoTask?.cancel()
+                                viewPhotoTask = nil
                                 isShowingPhoto = false
-                                selectedPhotoData = nil
+                                cachedPhotoUIImage = nil
                             }) {
                                 Image(systemName: "xmark.circle.fill")
                                     .scaledFont(28)
@@ -362,9 +381,9 @@ public struct WorkflowOperationView: View {
         }
         // 设备被占用警告弹窗
         .alert("设备使用中", isPresented: $showOccupiedDialog) {
-            if let targetPlanId = occupiedEquipmentInfo?.currentUsage?.processingPlanId, targetPlanId > 0 {
+            if let targetPlanId = occupiedEquipmentInfo?.planId, targetPlanId > 0 {
                 Button("前往该计划") {
-                    let code = occupiedEquipmentInfo?.currentUsage?.planCode ?? ""
+                    let code = occupiedEquipmentInfo?.planCode ?? ""
                     pendingScanAction = nil
                     router.navigate(to: .workflowOperation(planId: targetPlanId, planCode: code))
                 }
@@ -373,7 +392,7 @@ public struct WorkflowOperationView: View {
                 pendingScanAction = nil
             }
         } message: {
-            Text("设备 \(occupiedEquipmentInfo?.name ?? "") (\(occupiedEquipmentInfo?.equipmentNo ?? "")) 当前正被占用。\n被占用计划: \(occupiedEquipmentInfo?.currentUsage?.planCode ?? "未知")")
+            Text("设备 \(occupiedEquipmentInfo?.equipmentName ?? "") (\(occupiedEquipmentInfo?.equipmentNo ?? "")) 当前正被占用。\n被占用计划: \(occupiedEquipmentInfo?.planCode ?? "未知")")
         }
     }
     
@@ -439,10 +458,10 @@ public struct WorkflowOperationView: View {
                     stepCircle(number: "1")
                     Text("调配").scaledFont(15, weight: .bold).foregroundStyle(Color.ink)
                     Spacer()
-                    let stateText = status == 2 || photos.count > 0 ? "已完成调配" : (status == 1 ? "调配中" : "待调配")
+                    let stateText = (isProcessingFinished || !photos.isEmpty) ? "已完成调配" : (status == 1 ? "调配中" : "待调配")
                     Text(stateText)
                         .scaledFont(12, weight: .semibold)
-                        .foregroundStyle(status == 2 || photos.count > 0 ? Color.success : Color.appPrimary)
+                        .foregroundStyle((isProcessingFinished || !photos.isEmpty) ? Color.success : Color.appPrimary)
                 }
                 .overlay(alignment: .center) {
                     if !dispensingTimeLabel.isEmpty {
@@ -541,8 +560,11 @@ public struct WorkflowOperationView: View {
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(isUploading ? Color.muted : Color.appPrimary, lineWidth: 1))
                         }}
                         .onChange(of: selectedPhotoItem) { _, newItem in
+                            guard let item = newItem else { return }
+                            selectedPhotoItem = nil
                             Task { @MainActor in
-                                if let data = try? await newItem?.loadTransferable(type: Data.self), let uiImage = downsampledImage(from: data, maxPixelSize: 5712) {
+                                if let data = try? await item.loadTransferable(type: Data.self),
+                                   let uiImage = downsampledImage(from: data, maxPixelSize: 5712) {
                                     handlePickedImage(uiImage)
                                 }
                             }
@@ -561,7 +583,7 @@ public struct WorkflowOperationView: View {
                     stepCircle(number: "2")
                     Text("浸泡").scaledFont(15, weight: .bold).foregroundStyle(Color.ink)
                     Spacer()
-                    let stateText = status == 2 ? "浸泡已完成" : (!activeSoakings.isEmpty ? "浸泡中" : "等待浸泡")
+                    let stateText = isProcessingFinished ? "浸泡已完成" : (!activeSoakings.isEmpty ? "浸泡中" : "等待浸泡")
                     Text(stateText)
                         .scaledFont(12, weight: .semibold)
                         .foregroundStyle(!activeSoakings.isEmpty ? Color.appPrimary : Color.muted)
@@ -638,7 +660,7 @@ public struct WorkflowOperationView: View {
                     stepCircle(number: "3")
                     Text("煎煮").scaledFont(15, weight: .bold).foregroundStyle(Color.ink)
                     Spacer()
-                    let stateText = status == 2 ? "煎煮已完成" : (!activeDecoctions.isEmpty ? "煎煮中" : "等待煎煮")
+                    let stateText = isProcessingFinished ? "煎煮已完成" : (!activeDecoctions.isEmpty ? "煎煮中" : "等待煎煮")
                     Text(stateText)
                         .scaledFont(12, weight: .semibold)
                         .foregroundStyle(!activeDecoctions.isEmpty ? Color.appPrimary : Color.muted)
@@ -716,7 +738,7 @@ public struct WorkflowOperationView: View {
                     }
                 }
                 
-                if activeSoakings.isEmpty && activeDecoctions.isEmpty && status != 2 {
+                if activeSoakings.isEmpty && activeDecoctions.isEmpty && !isProcessingFinished {
                     Text("暂无进行中的煎煮任务").scaledFont(12).foregroundStyle(Color.muted)
                 }
             }
@@ -731,7 +753,7 @@ public struct WorkflowOperationView: View {
                     stepCircle(number: "4")
                     Text("打包").scaledFont(15, weight: .bold).foregroundStyle(Color.ink)
                     Spacer()
-                    let stateText = status == 2 ? "全部分组已打包" : (!activePackagings.isEmpty ? "打包中" : "等待打包")
+                    let stateText = isProcessingFinished ? "全部分组已打包" : (!activePackagings.isEmpty ? "打包中" : "等待打包")
                     Text(stateText)
                         .scaledFont(12, weight: .semibold)
                         .foregroundStyle(!activePackagings.isEmpty ? Color.appPrimary : Color.muted)
@@ -797,7 +819,7 @@ public struct WorkflowOperationView: View {
                     }
                 }
                 
-                if activeDecoctions.isEmpty && activePackagings.isEmpty && status != 2 {
+                if activeDecoctions.isEmpty && activePackagings.isEmpty && !isProcessingFinished {
                     Text("等待煎煮完成后扫描包装机").scaledFont(12).foregroundStyle(Color.muted)
                 }
             }
@@ -917,9 +939,9 @@ public struct WorkflowOperationView: View {
                 }
             }
             
-            if status == 2 && packageCreated {
+            if (status == 2 || status == 3) && packageCreated {
                 Button(action: {
-                    if let code = workflow?.package?.code {
+                    if let code = workflow?.package?.code ?? workflow?.pickupCode, !code.isEmpty {
                         router.navigate(to: .packageVerify(initialCode: code))
                     } else {
                         router.navigate(to: .packageVerify(initialCode: ""))
@@ -949,13 +971,15 @@ public struct WorkflowOperationView: View {
     }
     
     private func stageText(for stage: Int) -> String {
+        if status == 0 { return "待加工" }
         switch stage {
-        case 1: return "待调配"
-        case 2: return "调配中"
+        case 1: return "调配中"
+        case 2: return "调配完成"
         case 3: return "浸泡中"
         case 4: return "煎煮中"
         case 5: return "打包中"
-        case 6: return "加工完成"
+        case 6: return "打包完成"
+        case 7: return "加工完成"
         default: return "未知阶段"
         }
     }
@@ -972,15 +996,14 @@ public struct WorkflowOperationView: View {
 
     @ViewBuilder
     private var occupiedEquipmentView: some View {
-        if let occEquip = occupiedEquipmentInfo, let usage = occEquip.currentUsage, let occPlanId = usage.processingPlanId, occPlanId > 0 {
+        if let occEquip = occupiedEquipmentInfo, occEquip.planId > 0 {
             OccupyingPlanCard(
-                equipmentName: occEquip.name,
-                equipmentNo: occEquip.equipmentNo ?? "",
-                planCode: usage.planCode ?? String(occPlanId),
-                patientName: usage.patientName ?? "患者",
+                equipmentName: occEquip.equipmentName,
+                equipmentNo: occEquip.equipmentNo,
+                planCode: occEquip.planCode.isEmpty ? String(occEquip.planId) : occEquip.planCode,
+                patientName: occEquip.patientName,
                 onClick: {
-                    let cd = usage.planCode ?? ""
-                    router.navigate(to: .workflowOperation(planId: occPlanId, planCode: cd))
+                    router.navigate(to: .workflowOperation(planId: occEquip.planId, planCode: occEquip.planCode))
                 }
             )
         }
@@ -990,20 +1013,22 @@ public struct WorkflowOperationView: View {
     @ViewBuilder
     private var remarksView: some View {
         if let wf = workflow {
-            if let pr = wf.plans?.first?.processRemark, !pr.isEmpty {
+            let resolvedProcessRemark = wf.processRemark ?? wf.plans?.first?.processRemark ?? ""
+            if !resolvedProcessRemark.isEmpty {
                 AppCard(padding: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("加工备注").scaledFont(11, weight: .semibold).foregroundStyle(Color.warning)
-                        Text(pr).scaledFont(14).foregroundStyle(Color.warning)
+                        Text(resolvedProcessRemark).scaledFont(14).foregroundStyle(Color.warning)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if let r = wf.plans?.first?.remark, !r.isEmpty {
+            let resolvedRemark = wf.remark ?? wf.plans?.first?.remark ?? ""
+            if !resolvedRemark.isEmpty {
                 AppCard(padding: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("其他备注").scaledFont(11, weight: .semibold).foregroundStyle(Color.muted)
-                        Text(r).scaledFont(14).foregroundStyle(Color.ink)
+                        Text(resolvedRemark).scaledFont(14).foregroundStyle(Color.ink)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1016,9 +1041,17 @@ public struct WorkflowOperationView: View {
         currentTaskID = taskID
         isLoading = true
         errorMessage = nil
+        occupiedEquipmentInfo = nil
         do {
-            self.workflow = try await ApiClient.shared.fetchProcessingWorkflow(id: planId)
+            let fetched = try await ApiClient.shared.fetchProcessingWorkflow(id: planId)
+            guard currentTaskID == taskID, !Task.isCancelled else { return }
+            self.workflow = fetched
+        } catch is CancellationError {
+            // 忽略协程取消
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            // 忽略网络取消
         } catch {
+            guard currentTaskID == taskID, !Task.isCancelled else { return }
             errorMessage = "加载工序失败: \(error.localizedDescription)"
         }
         if currentTaskID == taskID { isLoading = false }
@@ -1074,14 +1107,29 @@ public struct WorkflowOperationView: View {
     }
     
     private func viewPhoto(photoId: Int) {
+        viewPhotoTask?.cancel()
         self.isShowingPhoto = true
-        self.selectedPhotoData = nil
-        Task {
+        self.cachedPhotoUIImage = nil
+        viewPhotoTask = Task {
             do {
                 let data = try await ApiClient.shared.fetchProcessingPhoto(planId: planId, photoId: photoId)
+                try Task.checkCancellation()
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    downsampledImage(from: data, maxPixelSize: 4096)
+                }.value
+                try Task.checkCancellation()
                 await MainActor.run {
-                    self.selectedPhotoData = data
+                    if let decoded {
+                        self.cachedPhotoUIImage = decoded
+                    } else {
+                        self.isShowingPhoto = false
+                        self.errorMessage = "照片解码失败"
+                    }
                 }
+            } catch is CancellationError {
+                return
+            } catch let urlErr as URLError where urlErr.code == .cancelled {
+                return
             } catch {
                 await MainActor.run {
                     self.isShowingPhoto = false
@@ -1110,21 +1158,11 @@ public struct WorkflowOperationView: View {
         guard let action = pendingScanAction, !code.isEmpty else { return }
         guard !isBusy else { return }
         isBusy = true
+        occupiedEquipmentInfo = nil
         Task {
             do {
-                if let equipment = try await ApiClient.shared.fetchEquipmentByCode(code: code) {
-                    if equipment.status == 2 || (equipment.currentUsage?.processingPlanId != nil && equipment.currentUsage?.processingPlanId != planId) {
-                        await MainActor.run {
-                            self.occupiedEquipmentInfo = equipment
-                            self.showOccupiedDialog = true
-                            self.isBusy = false
-                        }
-                        return
-                    }
-                }
-                
                 if action == "soaking" {
-                    let nextPortion = (activeSoakings.map { $0.portionNo ?? 1 }.max() ?? 0) + 1
+                    let nextPortion = (usages.filter { $0.stage == 3 && $0.status != 3 }.map { $0.portionNo ?? 1 }.max() ?? 0) + 1
                     try await ApiClient.shared.startEquipmentUsage(planId: planId, stage: 3, portionNo: nextPortion, equipmentCode: code)
                 } else if action.starts(with: "decoction_") {
                     let portion = Int(action.replacingOccurrences(of: "decoction_", with: "")) ?? 1
@@ -1135,6 +1173,16 @@ public struct WorkflowOperationView: View {
                 }
                 NotificationCenter.default.post(name: NSNotification.Name("ListNeedsRefresh_Processing"), object: nil)
                 await loadWorkflow()
+            } catch ApiError.equipmentOccupied(let msg, let occPlanId, let occPlanCode, let occCustomerName) {
+                self.occupiedEquipmentInfo = OccupiedEquipmentTarget(
+                    planId: occPlanId,
+                    planCode: occPlanCode,
+                    patientName: occCustomerName.isEmpty ? "患者" : occCustomerName,
+                    equipmentName: "设备",
+                    equipmentNo: code
+                )
+                self.showOccupiedDialog = true
+                self.errorMessage = msg
             } catch {
                 errorMessage = "设备流转失败: \(error.localizedDescription)"
             }
@@ -1189,12 +1237,20 @@ public struct WorkflowOperationView: View {
         guard !isBusy else { return }
         isBusy = true
         Task {
+            var finishFailed = false
             do {
+                for usage in activePackagings {
+                    try await ApiClient.shared.finishEquipmentUsage(planId: planId, usageId: usage.id)
+                }
                 try await ApiClient.shared.transitionPlan(id: planId, status: 2, createPackage: createPackage)
                 NotificationCenter.default.post(name: NSNotification.Name("ListNeedsRefresh_Processing"), object: nil)
                 await loadWorkflow()
             } catch {
+                finishFailed = true
                 errorMessage = "完成加工失败: \(error.localizedDescription)"
+            }
+            if finishFailed {
+                await loadWorkflow()
             }
             isBusy = false
         }

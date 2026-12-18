@@ -112,26 +112,6 @@ import java.time.LocalDate
 private const val MAX_SOURCE_PHOTO_BYTES = 100 * 1024 * 1024
 private const val PROCESSING_PHOTO_CACHE_TTL_MILLIS = 3 * 60 * 60 * 1000L
 
-private fun readBytesLimited(context: android.content.Context, uri: Uri, maxBytes: Int): ByteArray {
-    val input = context.contentResolver.openInputStream(uri)
-        ?: throw IllegalStateException("无法读取照片")
-    input.use { stream ->
-        val output = java.io.ByteArrayOutputStream(minOf(maxBytes, 1024 * 1024))
-        val buffer = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-            val count = stream.read(buffer)
-            if (count < 0) break
-            total += count
-            if (total > maxBytes) {
-                throw IllegalStateException("照片过大，请选择 100MB 以内的照片")
-            }
-            output.write(buffer, 0, count)
-        }
-        return output.toByteArray()
-    }
-}
-
 private suspend fun loadProcessingPhoto(context: android.content.Context, planId: Int, photoId: Int): Bitmap = withContext(Dispatchers.IO) {
     val cacheFile = java.io.File(context.cacheDir, "processing-photos/$planId-$photoId")
     val legacyFile = java.io.File(context.filesDir, "processing-photos/$planId-$photoId")
@@ -154,12 +134,50 @@ private suspend fun loadProcessingPhoto(context: android.content.Context, planId
     bitmap
 }
 
+internal fun isDecoctionProcessType(code: String?, name: String?): Boolean {
+    val c = code.orEmpty().trim().uppercase()
+    val n = name.orEmpty().trim()
+    return c == "DECOCTION" || n == "代煎" || n.contains("煎")
+}
+
+internal fun isEquipmentWorkflowProcessType(
+    code: String?,
+    name: String?,
+    explicitFlag: Boolean? = null,
+): Boolean {
+    if (explicitFlag == true) return true
+    val c = code.orEmpty().trim().uppercase()
+    val n = name.orEmpty().trim()
+    return c == "DECOCTION" || c == "PASTE" || n.contains("煎") || n.contains("膏")
+}
+
+internal fun isProcessingFinishedStatus(status: Int): Boolean =
+    status in listOf(
+        ProcessingPlanStatus.COMPLETED.code,
+        ProcessingPlanStatus.PENDING_PICKUP.code,
+        ProcessingPlanStatus.PICKED_UP.code,
+    )
+
+private fun nextBatchNoFromPrescription(rx: JSONObject?): Int {
+    val plansArr = rx?.optJSONArray("plans") ?: return 1
+    var maxNo = 0
+    for (i in 0 until plansArr.length()) {
+        val p = plansArr.optJSONObject(i) ?: continue
+        if (p.optInt("status", 0) != ProcessingPlanStatus.CANCELLED.code) {
+            maxNo = maxOf(maxNo, p.optInt("batchNo", 0))
+        }
+    }
+    return maxNo + 1
+}
+
 internal fun todayAllStat(stats: JSONObject?): String {
     if (stats == null) return "-"
     return listOf("waitingCount", "processingCount", "todayFinished")
         .sumOf { stats.optInt(it, 0) }
         .toString()
 }
+
+private const val MAX_UPLOAD_PHOTO_BYTES = 5 * 1024 * 1024
 
 private fun readProcessingPhoto(context: android.content.Context, uri: Uri): ByteArray {
     val reportedSize = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use {
@@ -168,7 +186,6 @@ private fun readProcessingPhoto(context: android.content.Context, uri: Uri): Byt
     if (reportedSize != null && reportedSize > MAX_SOURCE_PHOTO_BYTES) {
         throw IllegalStateException("照片过大，请选择 100MB 以内的照片")
     }
-    val original = readBytesLimited(context, uri, MAX_SOURCE_PHOTO_BYTES)
 
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
@@ -206,7 +223,7 @@ private fun readProcessingPhoto(context: android.content.Context, uri: Uri): Byt
         rawBitmap
     }
 
-    val finalBitmap = if (rotatedBitmap.width > maxDim || rotatedBitmap.height > maxDim) {
+    var workingBitmap = if (rotatedBitmap.width > maxDim || rotatedBitmap.height > maxDim) {
         val scale = maxDim.toFloat() / maxOf(rotatedBitmap.width, rotatedBitmap.height)
         val w = (rotatedBitmap.width * scale).toInt().coerceAtLeast(1)
         val h = (rotatedBitmap.height * scale).toInt().coerceAtLeast(1)
@@ -219,10 +236,30 @@ private fun readProcessingPhoto(context: android.content.Context, uri: Uri): Byt
 
     try {
         val output = java.io.ByteArrayOutputStream()
-        finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, output)
-        return output.toByteArray()
+        val dimTargets = listOf(maxDim, 3200, 2048)
+        val qualitySteps = listOf(85, 70, 55, 40, 25)
+        var latestBytes = ByteArray(0)
+        for (dimTarget in dimTargets) {
+            if (workingBitmap.width > dimTarget || workingBitmap.height > dimTarget) {
+                val scale = dimTarget.toFloat() / maxOf(workingBitmap.width, workingBitmap.height)
+                val w = (workingBitmap.width * scale).toInt().coerceAtLeast(1)
+                val h = (workingBitmap.height * scale).toInt().coerceAtLeast(1)
+                val shrunk = Bitmap.createScaledBitmap(workingBitmap, w, h, true)
+                if (shrunk != workingBitmap) workingBitmap.recycle()
+                workingBitmap = shrunk
+            }
+            for (q in qualitySteps) {
+                output.reset()
+                workingBitmap.compress(Bitmap.CompressFormat.JPEG, q, output)
+                latestBytes = output.toByteArray()
+                if (latestBytes.size <= MAX_UPLOAD_PHOTO_BYTES) {
+                    return latestBytes
+                }
+            }
+        }
+        return latestBytes
     } finally {
-        finalBitmap.recycle()
+        if (!workingBitmap.isRecycled) workingBitmap.recycle()
     }
 }
 
@@ -249,6 +286,12 @@ internal fun ProcessingPlanFormScreen(
     var prescriptionLoading by remember { mutableStateOf(false) }
     var processTypes by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var notifyTypes by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var batchNo by remember(initial) {
+        mutableStateOf(
+            if (isEdit) initial.optInt("batchNo", 1).coerceAtLeast(1).toString()
+            else nextBatchNoFromPrescription(initialPrescription).toString()
+        )
+    }
     var totalDose by remember(initial) { mutableStateOf(initial.optInt("totalDose", 1).toString()) }
     var bagCount by remember(initial) { mutableStateOf(initial.optInt("bagCount", 2).toString()) }
     var volumeMl by remember(initial) { mutableStateOf(initial.optInt("volumeMl", 200).toString()) }
@@ -302,7 +345,9 @@ internal fun ProcessingPlanFormScreen(
             withContext(Dispatchers.IO) {
                 val keyword = prescriptionKeyword.trim()
                 ApiClient.prescriptionsPaged(
+                    status = 0,
                     keyword = keyword,
+                    storeId = StoreScope.selectedStoreId.value,
                     page = 1,
                     pageSize = 50,
                     createdDate = keyword.takeIf { it.isBlank() }?.let { serverToday().toString() },
@@ -319,7 +364,7 @@ internal fun ProcessingPlanFormScreen(
 
     val selectedPrescription = prescriptions.firstOrNull { it.optInt("id") == prescriptionId } ?: initialPrescription
     val selectedProcessType = processTypes.firstOrNull { it.optInt("id") == processTypeId }
-    val isDecoction = selectedProcessType?.displayField("code", "") == "DECOCTION" || selectedProcessType?.displayField("name", "") == "代煎"
+    val isDecoction = isDecoctionProcessType(selectedProcessType?.displayField("code", ""), selectedProcessType?.displayField("name", ""))
     val visiblePrescriptions = prescriptions.take(50)
 
     Column(
@@ -379,6 +424,7 @@ internal fun ProcessingPlanFormScreen(
                                 Surface(
                                     onClick = {
                                         prescriptionId = item.optInt("id")
+                                        batchNo = nextBatchNoFromPrescription(item).toString()
                                         prescriptionOptionsVisible = false
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -421,6 +467,16 @@ internal fun ProcessingPlanFormScreen(
 
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = batchNo,
+                    onValueChange = { if (!isEdit) batchNo = it.filter(Char::isDigit).take(3) },
+                    enabled = !isEdit,
+                    label = { Text("批次号 *") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(0.75f),
+                    shape = FieldShape,
+                )
                 OutlinedTextField(
                     value = totalDose,
                     onValueChange = { totalDose = it.filter(Char::isDigit) },
@@ -547,7 +603,7 @@ internal fun ProcessingPlanFormScreen(
         }
         Spacer(Modifier.height(16.dp))
         Button(
-            enabled = !editLocked && !busy && !loading && prescriptionId > 0 && processTypeId > 0 && totalDose.toIntOrNull()?.let { it > 0 } == true && (!isDecoction || (bagCount.toIntOrNull()?.let { it > 0 } == true && volumeMl.toIntOrNull()?.let { it > 0 } == true)),
+            enabled = !editLocked && !busy && !loading && prescriptionId > 0 && processTypeId > 0 && (batchNo.toIntOrNull()?.let { it > 0 } == true) && totalDose.toIntOrNull()?.let { it > 0 } == true && (!isDecoction || (bagCount.toIntOrNull()?.let { it > 0 } == true && volumeMl.toIntOrNull()?.let { it > 0 } == true)),
             onClick = {
                 if (editLocked) return@Button
                 busy = true
@@ -555,6 +611,7 @@ internal fun ProcessingPlanFormScreen(
                 val payload = JSONObject()
                     .put("prescriptionId", prescriptionId)
                     .put("processTypeId", processTypeId)
+                    .put("batchNo", (batchNo.toIntOrNull() ?: 1).coerceAtLeast(1))
                     .put("totalDose", totalDose.toIntOrNull() ?: 1)
                     .put("bagCount", if (isDecoction) bagCount.toIntOrNull() ?: 1 else JSONObject.NULL)
                     .put("volumeMl", if (isDecoction) volumeMl.toIntOrNull() ?: 200 else JSONObject.NULL)
@@ -917,7 +974,7 @@ internal fun WorkflowOperationScreen(
                     }
                 }
             } finally {
-                withContext(Dispatchers.Main) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                     uploadingPhoto = false
                     busy = false
                     uploadJob = null
@@ -972,7 +1029,9 @@ internal fun WorkflowOperationScreen(
                                 val currentUsages = workflow?.optJSONArray("equipmentUsages")?.let { arr ->
                                     (0 until arr.length()).map { arr.getJSONObject(it) }
                                 }.orEmpty()
-                                val usedPortions = currentUsages.filter { it.optInt("stage") == 3 }.map { it.optInt("portionNo", 1) }
+                                val usedPortions = currentUsages
+                                    .filter { it.optInt("stage") == 3 && it.optInt("status") != 3 }
+                                    .map { it.optInt("portionNo", 1) }
                                 val portionNo = if (usedPortions.isNotEmpty()) (usedPortions.maxOrNull() ?: 0) + 1 else 1
                                 ApiClient.startEquipmentUsage(
                                     plan.optInt("id"),
@@ -1086,7 +1145,11 @@ internal fun WorkflowOperationScreen(
     val processType = detail?.optJSONObject("processType") ?: plan.optJSONObject("processType")
     val processTypeCode = processType?.displayField("code", "") ?: plan.displayField("processTypeCode", "")
     val processTypeName = processType?.displayField("name", "") ?: plan.displayField("processTypeName", "代煎")
-    val isDecoction = detail?.optBoolean("isDecoction") == true || processTypeCode == "DECOCTION" || processTypeName.contains("煎")
+    val isDecoction = isEquipmentWorkflowProcessType(
+        processTypeCode,
+        processTypeName,
+        if (detail?.has("isDecoction") == true) detail.optBoolean("isDecoction") else null,
+    )
 
     val usages = detail?.optJSONArray("equipmentUsages")?.let { array ->
         (0 until array.length()).map { array.getJSONObject(it) }
@@ -1142,24 +1205,26 @@ internal fun WorkflowOperationScreen(
     val soakingStartedAt = earliestStageStartedAt(3)
     val decoctionStartedAt = earliestStageStartedAt(4)
     val packagingStartedAt = earliestStageStartedAt(5)
+    val isWorkflowCompleted = isProcessingFinishedStatus(status)
+    val isDispensingCompleted = isWorkflowCompleted || photoCount > 0
     val dispensingState = when {
-        status == com.tcm.admin.ProcessingPlanStatus.COMPLETED.code || photoCount > 0 -> "已完成调配"
+        isWorkflowCompleted || photoCount > 0 -> "已完成调配"
         status == com.tcm.admin.ProcessingPlanStatus.IN_PROGRESS.code -> "调配中"
         else -> "待调配"
     }
     val soakingState = when {
-        status == com.tcm.admin.ProcessingPlanStatus.COMPLETED.code -> "浸泡已完成"
+        isWorkflowCompleted -> "浸泡已完成"
         activeSoakings.isNotEmpty() -> "浸泡中"
         else -> "等待浸泡"
     }
     val decoctionState = when {
-        status == com.tcm.admin.ProcessingPlanStatus.COMPLETED.code -> "煎煮已完成"
+        isWorkflowCompleted -> "煎煮已完成"
         activeDecoctions.isNotEmpty() -> "煎煮中"
         activeSoakings.isNotEmpty() -> "等待浸泡完成"
         else -> "等待煎煮"
     }
     val packagingState = when {
-        status == com.tcm.admin.ProcessingPlanStatus.COMPLETED.code -> "全部分组已打包"
+        isWorkflowCompleted -> "全部分组已打包"
         activePackagings.isNotEmpty() -> "打包中"
         activeDecoctions.isNotEmpty() -> "等待煎煮完成"
         else -> "等待打包"
@@ -1167,8 +1232,6 @@ internal fun WorkflowOperationScreen(
     val prescriptionCardClick: (() -> Unit)? = if (prescriptionId > 0) {
         onNavigatePrescription?.let { callback -> { callback(prescriptionId) } }
     } else null
-    val isDispensingCompleted = status == com.tcm.admin.ProcessingPlanStatus.COMPLETED.code || photoCount > 0
-    val isWorkflowCompleted = status == com.tcm.admin.ProcessingPlanStatus.COMPLETED.code
     val dispensingTimeLabel = when {
         isDispensingCompleted && dispensingCompletedAt.isNotBlank() -> dispensingCompletedAt
         status == com.tcm.admin.ProcessingPlanStatus.IN_PROGRESS.code && dispensingStartedAt.isNotBlank() -> dispensingStartedAt
@@ -1247,8 +1310,8 @@ internal fun WorkflowOperationScreen(
 
         }
 
-        val procRem = plan.displayField("processRemark", "")
-        val rem = plan.displayField("remark", "")
+        val procRem = detail?.displayField("processRemark", "").orEmpty().ifBlank { plan.displayField("processRemark", "") }
+        val rem = detail?.displayField("remark", "").orEmpty().ifBlank { plan.displayField("remark", "") }
         if (procRem.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
             Surface(color = WarningSoft, shape = FieldShape, modifier = Modifier.fillMaxWidth()) {
@@ -1311,23 +1374,23 @@ internal fun WorkflowOperationScreen(
         // STEP 1: 调配
         Spacer(Modifier.height(12.dp))
         AppCard {
-            Box(contentAlignment = Alignment.Center) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = PrimarySoft,
+                    modifier = Modifier.size(24.dp),
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = PrimarySoft,
-                        modifier = Modifier.size(24.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("1", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("1", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text("调配", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
-                    Spacer(Modifier.weight(1f))
+                }
+                Spacer(Modifier.width(8.dp))
+                Text("调配", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
+                Spacer(Modifier.weight(1f))
+                Column(horizontalAlignment = Alignment.End) {
                     Text(
                         dispensingState,
                         color = when {
@@ -1337,9 +1400,9 @@ internal fun WorkflowOperationScreen(
                         },
                         fontSize = 12.sp,
                     )
-                }
-                if (dispensingTimeLabel.isNotBlank()) {
-                    Text(dispensingTimeLabel, color = Muted, fontSize = 11.5.sp)
+                    if (dispensingTimeLabel.isNotBlank()) {
+                        Text(dispensingTimeLabel, color = Muted, fontSize = 11.sp)
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -1467,23 +1530,23 @@ internal fun WorkflowOperationScreen(
         if (isDecoction) {
             Spacer(Modifier.height(12.dp))
             AppCard {
-                Box(contentAlignment = Alignment.Center) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = PrimarySoft,
+                        modifier = Modifier.size(24.dp),
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = PrimarySoft,
-                            modifier = Modifier.size(24.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("2", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("2", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text("浸泡", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
-                        Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("浸泡", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
+                    Spacer(Modifier.weight(1f))
+                    Column(horizontalAlignment = Alignment.End) {
                         Text(
                             soakingState,
                             color = when {
@@ -1493,9 +1556,9 @@ internal fun WorkflowOperationScreen(
                             },
                             fontSize = 12.sp,
                         )
-                    }
-                    if (soakingTimeLabel.isNotBlank()) {
-                        Text(soakingTimeLabel, color = Muted, fontSize = 11.5.sp)
+                        if (soakingTimeLabel.isNotBlank()) {
+                            Text(soakingTimeLabel, color = Muted, fontSize = 11.sp)
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -1561,23 +1624,23 @@ internal fun WorkflowOperationScreen(
             // STEP 3: 煎煮
             Spacer(Modifier.height(12.dp))
             AppCard {
-                Box(contentAlignment = Alignment.Center) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = PrimarySoft,
+                        modifier = Modifier.size(24.dp),
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = PrimarySoft,
-                            modifier = Modifier.size(24.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("3", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("3", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text("煎煮", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
-                        Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("煎煮", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
+                    Spacer(Modifier.weight(1f))
+                    Column(horizontalAlignment = Alignment.End) {
                         Text(
                             decoctionState,
                             color = when {
@@ -1587,9 +1650,9 @@ internal fun WorkflowOperationScreen(
                             },
                             fontSize = 12.sp,
                         )
-                    }
-                    if (decoctionTimeLabel.isNotBlank()) {
-                        Text(decoctionTimeLabel, color = Muted, fontSize = 11.5.sp)
+                        if (decoctionTimeLabel.isNotBlank()) {
+                            Text(decoctionTimeLabel, color = Muted, fontSize = 11.sp)
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -1669,7 +1732,7 @@ internal fun WorkflowOperationScreen(
                         }
                     }
                 }
-                if (activeSoakings.isEmpty() && activeDecoctions.isEmpty() && status != 2) {
+                if (activeSoakings.isEmpty() && activeDecoctions.isEmpty() && !isWorkflowCompleted) {
                     Text("暂无进行中的煎煮", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
                 }
             }
@@ -1677,23 +1740,23 @@ internal fun WorkflowOperationScreen(
             // STEP 4: 打包
             Spacer(Modifier.height(12.dp))
             AppCard {
-                Box(contentAlignment = Alignment.Center) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = PrimarySoft,
+                        modifier = Modifier.size(24.dp),
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = PrimarySoft,
-                            modifier = Modifier.size(24.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("4", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("4", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text("打包", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
-                        Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("打包", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ink)
+                    Spacer(Modifier.weight(1f))
+                    Column(horizontalAlignment = Alignment.End) {
                         Text(
                             packagingState,
                             color = when {
@@ -1703,9 +1766,9 @@ internal fun WorkflowOperationScreen(
                             },
                             fontSize = 12.sp,
                         )
-                    }
-                    if (packagingTimeLabel.isNotBlank()) {
-                        Text(packagingTimeLabel, color = Muted, fontSize = 11.5.sp)
+                        if (packagingTimeLabel.isNotBlank()) {
+                            Text(packagingTimeLabel, color = Muted, fontSize = 11.sp)
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -1771,7 +1834,7 @@ internal fun WorkflowOperationScreen(
                         }
                     }
                 }
-                if (activeDecoctions.isEmpty() && activePackagings.isEmpty() && status != 2) {
+                if (activeDecoctions.isEmpty() && activePackagings.isEmpty() && !isWorkflowCompleted) {
                     Text("等待煎煮完成后扫描包装机", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
                 }
             }
@@ -2468,6 +2531,7 @@ internal fun WorkflowOperationDialog(
                                             .put("equipmentCode", equipmentCode.trim())
                                             .put("requestId", "android-${System.currentTimeMillis()}"),
                                     )
+                                    ApiClient.processingWorkflow(plan.optInt("id"))
                                 }
                             }.onSuccess {
                                 workflow = it
@@ -2511,15 +2575,16 @@ internal suspend fun executeAutoQuickScan(
 ) {
     val planId = plan.optInt("id")
     val processType = plan.optJSONObject("processType")
+    val processTypeCode = processType?.displayField("code", "") ?: plan.displayField("processTypeCode", "")
     val processTypeName = processType?.displayField("name", "") ?: plan.displayField("processTypeName", "代煎")
-    val isDecoction = processTypeName.contains("煎")
+    val isDecoction = isEquipmentWorkflowProcessType(processTypeCode, processTypeName)
 
     if (!isDecoction) {
         onPrompt(
             QuickScanPromptData(
                 plan = plan,
                 workflow = null,
-                errorMessage = "该加工计划为非代煎工艺，无需扫码关联煎煮设备。",
+                errorMessage = "该加工计划为非代煎/膏方工艺，无需扫码关联煎煮设备。",
                 needPhoto = false,
                 scannedCode = scanned,
             )
@@ -2568,10 +2633,10 @@ internal suspend fun executeAutoQuickScan(
     val activeSoakings = usages.filter { it.optInt("stage") == 3 && it.optInt("status") == 1 }
     val activeDecoctions = usages.filter { it.optInt("stage") == 4 && it.optInt("status") == 1 }
     val activePackagings = usages.filter { it.optInt("stage") == 5 && it.optInt("status") == 1 }
-    val allSoakings = usages.filter { it.optInt("stage") == 3 }
-    val nextSoakPortion = if (allSoakings.isNotEmpty()) (allSoakings.map { it.optInt("portionNo", 1) }.maxOrNull() ?: 0) + 1 else 1
+    val validSoakings = usages.filter { it.optInt("stage") == 3 && it.optInt("status") != 3 }
+    val nextSoakPortion = if (validSoakings.isNotEmpty()) (validSoakings.map { it.optInt("portionNo", 1) }.maxOrNull() ?: 0) + 1 else 1
 
-    // 4. 候选步骤判定（包装 -> 煎煮 -> 浸泡）
+    // 4. 候选步骤判定（按当前所处阶段分流，不从失败的打包/煎煮错误降级新建浸泡）
     class CandidateStep(
         val label: String,
         val run: suspend () -> Result<String>,
@@ -2579,68 +2644,71 @@ internal suspend fun executeAutoQuickScan(
 
     val candidates = mutableListOf<CandidateStep>()
 
-    // 如果有正在煎煮的批次，优先尝试打包
-    activeDecoctions.forEach { decoction ->
-        val usageId = decoction.optInt("id")
-        val portionNo = decoction.optInt("portionNo", 1)
-        candidates.add(
-            CandidateStep("第 $portionNo 组包装机") {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        ApiClient.startPackaging(
-                            planId,
-                            usageId,
-                            JSONObject()
-                                .put("equipmentCode", scanned)
-                                .put("requestId", "android-${System.currentTimeMillis()}"),
-                        )
+    when {
+        activeDecoctions.isNotEmpty() -> {
+            activeDecoctions.forEach { decoction ->
+                val usageId = decoction.optInt("id")
+                val portionNo = decoction.optInt("portionNo", 1)
+                candidates.add(
+                    CandidateStep("第 $portionNo 组包装机") {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                ApiClient.startPackaging(
+                                    planId,
+                                    usageId,
+                                    JSONObject()
+                                        .put("equipmentCode", scanned)
+                                        .put("requestId", "android-${System.currentTimeMillis()}"),
+                                )
+                            }
+                            "第 $portionNo 组包装机开始打包"
+                        }
                     }
-                    "第 $portionNo 组包装机开始打包"
-                }
-            }
-        )
-    }
-
-    // 如果有正在浸泡的批次，尝试煎煮
-    activeSoakings.forEach { soaking ->
-        val portionNo = soaking.optInt("portionNo", 1)
-        candidates.add(
-            CandidateStep("第 $portionNo 组煎煮设备") {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        ApiClient.startEquipmentUsage(
-                            planId,
-                            JSONObject()
-                                .put("stage", 4)
-                                .put("portionNo", portionNo)
-                                .put("equipmentCode", scanned)
-                                .put("requestId", "android-${System.currentTimeMillis()}"),
-                        )
-                    }
-                    "第 $portionNo 组煎煮设备"
-                }
-            }
-        )
-    }
-
-    // 尝试开始浸泡
-    candidates.add(
-        CandidateStep("第 $nextSoakPortion 组浸泡桶") {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    ApiClient.startEquipmentUsage(
-                        planId,
-                        JSONObject()
-                            .put("stage", 3)
-                            .put("portionNo", nextSoakPortion)
-                            .put("equipmentCode", scanned)
-                            .put("requestId", "android-${System.currentTimeMillis()}"),
-                    )
-                }
-                "第 $nextSoakPortion 组浸泡桶"
+                )
             }
         }
-    )
+        activeSoakings.isNotEmpty() -> {
+            activeSoakings.forEach { soaking ->
+                val portionNo = soaking.optInt("portionNo", 1)
+                candidates.add(
+                    CandidateStep("第 $portionNo 组煎煮设备") {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                ApiClient.startEquipmentUsage(
+                                    planId,
+                                    JSONObject()
+                                        .put("stage", 4)
+                                        .put("portionNo", portionNo)
+                                        .put("equipmentCode", scanned)
+                                        .put("requestId", "android-${System.currentTimeMillis()}"),
+                                )
+                            }
+                            "第 $portionNo 组煎煮设备"
+                        }
+                    }
+                )
+            }
+        }
+        else -> {
+            candidates.add(
+                CandidateStep("第 $nextSoakPortion 组浸泡桶") {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            ApiClient.startEquipmentUsage(
+                                planId,
+                                JSONObject()
+                                    .put("stage", 3)
+                                    .put("portionNo", nextSoakPortion)
+                                    .put("equipmentCode", scanned)
+                                    .put("requestId", "android-${System.currentTimeMillis()}"),
+                            )
+                        }
+                        "第 $nextSoakPortion 组浸泡桶"
+                    }
+                }
+            )
+        }
+    }
 
     // 5. 依次匹配并提交
     var successMsg: String? = null
@@ -2758,7 +2826,9 @@ internal fun QuickScanPromptDialog(
                                 val currentUsages = workflow?.optJSONArray("equipmentUsages")?.let { arr ->
                                     (0 until arr.length()).map { arr.getJSONObject(it) }
                                 }.orEmpty()
-                                val usedPortions = currentUsages.filter { it.optInt("stage") == 3 }.map { it.optInt("portionNo", 1) }
+                                val usedPortions = currentUsages
+                                    .filter { it.optInt("stage") == 3 && it.optInt("status") != 3 }
+                                    .map { it.optInt("portionNo", 1) }
                                 val portionNo = if (usedPortions.isNotEmpty()) (usedPortions.maxOrNull() ?: 0) + 1 else 1
                                 ApiClient.startEquipmentUsage(
                                     planId,
@@ -2863,7 +2933,11 @@ internal fun QuickScanPromptDialog(
     val activeSoakings = usages.filter { it.optInt("stage") == 3 && it.optInt("status") == 1 }
     val activeDecoctions = usages.filter { it.optInt("stage") == 4 && it.optInt("status") == 1 }
     val activePackagings = usages.filter { it.optInt("stage") == 5 && it.optInt("status") == 1 }
-    val isDecoction = detail.optBoolean("isDecoction") || processTypeName.contains("煎")
+    val isDecoction = isEquipmentWorkflowProcessType(
+        processType?.displayField("code", ""),
+        processTypeName,
+        if (detail.has("isDecoction")) detail.optBoolean("isDecoction") else null,
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
