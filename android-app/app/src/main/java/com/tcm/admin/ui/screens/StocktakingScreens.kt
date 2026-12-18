@@ -250,7 +250,7 @@ internal fun StocktakingScreen(
 
     LaunchedEffect(createVisible) {
         if (createVisible && isSuperAdmin && stores.isEmpty()) {
-            StoreScope.loadStores(context, force = true)
+            StoreScope.loadStores(context, isSuperAdmin = isSuperAdmin, force = true)
         }
     }
 
@@ -280,7 +280,7 @@ internal fun StocktakingScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text("暂无门店列表", color = Danger, fontSize = 12.sp)
-                                TextButton(onClick = { scope.launch { StoreScope.loadStores(context, force = true) } }) {
+                                TextButton(onClick = { scope.launch { StoreScope.loadStores(context, isSuperAdmin = isSuperAdmin, force = true) } }) {
                                     Text("重试加载门店", fontSize = 12.sp)
                                 }
                             }
