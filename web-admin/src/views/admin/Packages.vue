@@ -196,7 +196,7 @@
 </template>
 
 <script setup>
-import { defineAsyncComponent, computed, onMounted, ref } from 'vue';
+import { defineAsyncComponent, computed, onActivated, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { CircleCheck, Plus, Printer, Refresh } from '@element-plus/icons-vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
@@ -329,23 +329,42 @@ async function handleDelete() {
   }
 }
 
+function applyRouteFilters() {
+  const hasRouteFilter =
+    route.query.status !== undefined ||
+    route.query.dateScope !== undefined ||
+    route.query.storeId !== undefined;
+  if (!hasRouteFilter) return false;
+
+  const routeStatus = Number(route.query.status);
+  query.value.status = [PACKAGE_STATUS.READY_PICKUP, PACKAGE_STATUS.PICKED].includes(routeStatus)
+    ? routeStatus
+    : '';
+  query.value.dateScope = ['today', 'today-picked', 'overdue', 'dashboard', 'pickup-workbench'].includes(
+    route.query.dateScope
+  )
+    ? route.query.dateScope
+    : '';
+  if (userStore.isSuperAdmin) {
+    query.value.storeId = route.query.storeId ? Number(route.query.storeId) : '';
+  }
+  pagination.page = 1;
+  return true;
+}
+
 onMounted(async () => {
   if (userStore.isSuperAdmin) {
     const data = await getStores({ page: 1, pageSize: 100 });
     stores.value = data?.list || [];
   }
-  const routeStatus = Number(route.query.status);
-  if ([PACKAGE_STATUS.READY_PICKUP, PACKAGE_STATUS.PICKED].includes(routeStatus))
-    query.value.status = routeStatus;
-  if (
-    ['today', 'today-picked', 'overdue', 'dashboard', 'pickup-workbench'].includes(
-      route.query.dateScope
-    )
-  )
-    query.value.dateScope = route.query.dateScope;
-  if (userStore.isSuperAdmin && route.query.storeId)
-    query.value.storeId = Number(route.query.storeId);
+  applyRouteFilters();
   await loadData();
+});
+
+onActivated(async () => {
+  if (applyRouteFilters()) {
+    await loadData();
+  }
 });
 </script>
 

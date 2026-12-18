@@ -27,7 +27,8 @@ const props = defineProps({
   planInfo: { type: Object, default: null },
   equipmentInfo: { type: Object, default: null },
   qrDataUrl: { type: String, default: '' },
-  template: { type: Object, required: true }
+  template: { type: Object, required: true },
+  printCount: { type: Number, default: 0 }
 });
 
 const visibleFields = computed(() =>
@@ -58,6 +59,15 @@ function fieldWhiteSpace(field) {
   return field.wrap ? 'pre-wrap' : 'nowrap';
 }
 
+function formatProcessDate(value) {
+  if (!value) return '-';
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return value.trim();
+  }
+  const formatted = formatDate(value, '');
+  return formatted ? formatted.split(' ')[0] : '-';
+}
+
 function fieldValue(field) {
   if (String(field.id).startsWith('custom_')) return field.text || '';
   const item = props.equipmentInfo || props.planInfo || props.packageInfo || {};
@@ -80,7 +90,7 @@ function fieldValue(field) {
     totalDose: item.totalDose ? `${item.totalDose}剂` : '-',
     bagCount: item.bagCount ? `${item.bagCount}袋` : '-',
     volumeMl: item.volumeMl ? `${item.volumeMl}ml` : '-',
-    processDate: item.processDate ? `加工：${String(item.processDate).slice(0, 10)}` : '-',
+    processDate: item.processDate ? `加工：${formatProcessDate(item.processDate)}` : '-',
     doctorName: prescription.doctor?.name || '-',
     processRemark: `加工备注：${item.processRemark || item.remark || '-'}`,
     usageMethod: `服用方法：\n${usageMethodForPrint(item.usageMethod)}`,

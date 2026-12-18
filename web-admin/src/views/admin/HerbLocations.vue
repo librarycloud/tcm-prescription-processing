@@ -261,6 +261,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { Close, Delete, Download, Edit, Location, Plus, Search, Upload, UploadFilled, WarningFilled } from '@element-plus/icons-vue';
+import { useTable } from '@/utils/useTable';
 import { pinyin } from 'pinyin-pro';
 import {
   downloadHerbLocationMoveTemplate,
@@ -558,12 +559,13 @@ async function saveHerbEdit() {
 }
 
 function selectExistingHerb(id) {
-  if (!id) return;
+  if (!id) {
+    Object.assign(assignmentForm.value, { name: '', code: '', specification: '' });
+    return;
+  }
   const herb = herbs.value.find((item) => item.id === id);
   if (herb) Object.assign(assignmentForm.value, { name: herb.name, code: herb.code || '', specification: herb.specification || '' });
 }
-
-import { useTable } from '@/utils/useTable';
 
 const { loading, getList: loadData } = useTable(async () => {
   if (!storeId.value) return [];

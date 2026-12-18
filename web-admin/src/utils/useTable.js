@@ -43,7 +43,10 @@ export function useTable(apiFunc, defaultQuery = {}, options = {}) {
     total: 0
   });
 
+  let fetchSequence = 0;
+
   const getList = async () => {
+    const seq = ++fetchSequence;
     loading.value = true;
     try {
       const params = {
@@ -58,6 +61,7 @@ export function useTable(apiFunc, defaultQuery = {}, options = {}) {
       }
 
       const res = await apiFunc(params);
+      if (seq !== fetchSequence) return;
 
       // Handle standard list/total format
       if (res && res.list !== undefined) {
@@ -73,6 +77,7 @@ export function useTable(apiFunc, defaultQuery = {}, options = {}) {
         options.afterFetch(res);
       }
     } catch (error) {
+      if (seq !== fetchSequence) return;
       console.error('Failed to fetch table data:', error);
       if (options.onError) {
         options.onError(error);
@@ -80,13 +85,18 @@ export function useTable(apiFunc, defaultQuery = {}, options = {}) {
         ElMessage.error(error.message || '获取列表失败');
       }
     } finally {
-      loading.value = false;
+      if (seq === fetchSequence) {
+        loading.value = false;
+      }
     }
   };
 
   const search = () => {
+    const pageChanged = pagination.page !== 1;
     pagination.page = 1;
-    getList();
+    if (!pageChanged || options.autoWatch === false) {
+      return getList();
+    }
   };
 
   const reset = () => {
@@ -98,12 +108,17 @@ export function useTable(apiFunc, defaultQuery = {}, options = {}) {
 
   const handleSizeChange = (val) => {
     pagination.pageSize = val;
-    search();
+    if (options.autoWatch === false) {
+      pagination.page = 1;
+      getList();
+    }
   };
 
   const handleCurrentChange = (val) => {
     pagination.page = val;
-    getList();
+    if (options.autoWatch === false) {
+      getList();
+    }
   };
 
   if (options.autoWatch !== false) {

@@ -86,9 +86,11 @@
         </el-table-column>
         <el-table-column label="预计归还" align="center">
           <template #default="{ row }">
-            <span v-if="row.status !== 2 && row.status !== 3" :class="{ 'overdue-text': row.overdue }">{{
-              formatDateOnly(row.expectedReturnDate)
-            }}</span>
+            <span
+              v-if="row.status !== TRANSFER_STATUS.RETURNED && row.status !== TRANSFER_STATUS.CANCELLED"
+              :class="{ 'overdue-text': row.overdue }"
+              >{{ formatDateOnly(row.expectedReturnDate) }}</span
+            >
             <span v-else>-</span>
           </template>
         </el-table-column>
@@ -104,13 +106,18 @@
             <div class="status-tags">
               <el-tag :type="statusType(row.status)">{{ statusText(row.status) }}</el-tag>
               <el-tag
-                v-if="row.outboundStatus !== TRANSFER_OUTBOUND_STATUS.CONFIRMED"
+                v-if="row.status !== TRANSFER_STATUS.CANCELLED && row.status !== TRANSFER_STATUS.RETURNED && row.outboundStatus !== TRANSFER_OUTBOUND_STATUS.CONFIRMED"
                 type="warning"
                 effect="dark"
                 >待确认调出</el-tag
               >
               <el-tag
-                v-if="row.items && row.items.some(i => i.pendingReturnQuantity > 0)"
+                v-if="
+                  row.status !== TRANSFER_STATUS.CANCELLED &&
+                  row.status !== TRANSFER_STATUS.RETURNED &&
+                  row.items &&
+                  row.items.some((i) => i.pendingReturnQuantity > 0)
+                "
                 type="warning"
                 effect="dark"
                 >待确认归还</el-tag
@@ -140,9 +147,11 @@
       :title="
         drawerMode === 'create'
           ? '新建调拨'
-          : drawerMode === 'edit'
-            ? `修改调拨 · ${detail?.transferNo || ''}`
-            : `调拨详情 · ${detail?.transferNo || ''}`
+          : drawerMode === 'createPreview'
+            ? '新建调拨 · 确认预览'
+            : drawerMode === 'edit'
+              ? `修改调拨 · ${detail?.transferNo || ''}`
+              : `调拨详情 · ${detail?.transferNo || ''}`
       "
       size="min(920px, 92vw)"
       destroy-on-close
@@ -269,13 +278,57 @@
         </el-form>
       </template>
 
+      <div v-else-if="drawerMode === 'createPreview'" class="detail-content">
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          title="请核对调出门店、调入门店、日期与物资明细，确认无误后再创建调拨单"
+          style="margin-bottom: 16px"
+        />
+        <div class="detail-title-row">
+          <h3>基础信息</h3>
+        </div>
+        <el-descriptions :column="2" border>
+          <el-descriptions-item label="调出门店">{{ createFromStoreName }}</el-descriptions-item>
+          <el-descriptions-item label="调入门店">{{ createToStoreName }}</el-descriptions-item>
+          <el-descriptions-item label="调拨日期">{{
+            createForm.transferDate || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="预计归还日期">{{
+            createForm.expectedReturnDate || '-'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="备注" :span="2">{{
+            createForm.remark || '-'
+          }}</el-descriptions-item>
+        </el-descriptions>
+
+        <h3>调拨明细（共 {{ createForm.items?.length || 0 }} 项）</h3>
+        <el-table :data="createForm.items" border table-layout="auto">
+          <el-table-column prop="itemName" label="名称" />
+          <el-table-column prop="specification" label="规格">
+            <template #default="{ row }">{{ row.specification || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="batchNo" label="批号">
+            <template #default="{ row }">{{ row.batchNo || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="unit" label="单位" align="center" />
+          <el-table-column label="借调数量" align="right">
+            <template #default="{ row }">{{ quantityText(row.quantity) }}</template>
+          </el-table-column>
+          <el-table-column prop="remark" label="备注" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.remark || '-' }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
+
       <div v-else-if="detail" v-loading="detailLoading" class="detail-content">
         <div class="detail-title-row">
           <h3>基础信息</h3>
           <div class="status-tags">
             <el-tag :type="statusType(detail.status)">{{ statusText(detail.status) }}</el-tag>
             <el-tag
-              v-if="detail.outboundStatus !== TRANSFER_OUTBOUND_STATUS.CONFIRMED"
+              v-if="detail.status !== TRANSFER_STATUS.CANCELLED && detail.status !== TRANSFER_STATUS.RETURNED && detail.outboundStatus !== TRANSFER_OUTBOUND_STATUS.CONFIRMED"
               type="warning"
               effect="dark"
               >待确认调出</el-tag
@@ -304,7 +357,9 @@
             {{
               detail.outboundStatus === TRANSFER_OUTBOUND_STATUS.CONFIRMED
                 ? '已确认调出'
-                : '待确认调出'
+                : detail.status === TRANSFER_STATUS.CANCELLED
+                  ? '未确认调出（已取消）'
+                  : '待确认调出'
             }}
           </el-descriptions-item>
           <el-descriptions-item label="确认人">
@@ -316,7 +371,10 @@
           <el-descriptions-item label="调拨日期">{{
             formatDateOnly(detail.transferDate)
           }}</el-descriptions-item>
-          <el-descriptions-item v-if="detail.status !== 2 && detail.status !== 3" label="预计归还日期">
+          <el-descriptions-item
+            v-if="detail.status !== TRANSFER_STATUS.RETURNED && detail.status !== TRANSFER_STATUS.CANCELLED"
+            label="预计归还日期"
+          >
             <span :class="{ 'overdue-text': detail.overdue }">{{
               formatDateOnly(detail.expectedReturnDate)
             }}</span>
@@ -461,12 +519,17 @@
             <el-button
               v-if="drawerMode === 'create'"
               type="primary"
-              :loading="saving"
-              @click="saveCreate"
-              >提交调拨申请</el-button
+              @click="previewCreate"
+              >预览调拨单</el-button
             >
             <el-button v-else type="primary" :loading="saving" @click="saveEdit"
               >保存修改</el-button
+            >
+          </template>
+          <template v-else-if="drawerMode === 'createPreview'">
+            <el-button :disabled="saving" @click="drawerMode = 'create'">返回修改</el-button>
+            <el-button type="primary" :loading="saving" @click="saveCreate"
+              >确认创建调拨</el-button
             >
           </template>
           <template v-else>
@@ -564,7 +627,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Delete, Plus, Search } from '@element-plus/icons-vue';
 import EmptyView from '@/components/EmptyView.vue';
@@ -583,6 +646,7 @@ import {
   confirmStoreTransferOutbound,
   confirmStoreTransferReturn,
   createStoreTransfer,
+  deleteStoreTransferReturn,
   getStoreTransfer,
   getStoreTransfers,
   getStoreTransferStats,
@@ -631,14 +695,19 @@ const {
   reset: handleReset
 } = useTable(
   async (params) => {
-    const data = await getStoreTransfers({
+    const requestParams = {
       ...params,
       startDate: dateRange.value?.[0] || undefined,
       endDate: dateRange.value?.[1] || undefined
-    });
+    };
+    if (requestParams.status === 'pendingConfirm') {
+      requestParams.status = '';
+      requestParams.pendingConfirm = '1';
+    }
+    const data = await getStoreTransfers(requestParams);
     return data;
   },
-  { keyword: '', status: '', storeId: '', pending: '', overdue: '' },
+  { keyword: '', status: '', storeId: '', pending: '', pendingConfirm: '', overdue: '' },
   { pageSize: 10 }
 );
 
@@ -654,6 +723,13 @@ const createRules = {
 const currentStoreName = computed(
   () => stores.value.find((item) => item.id === Number(userStore.user?.storeId))?.name || '-'
 );
+const createFromStoreName = computed(
+  () => stores.value.find((item) => item.id === Number(createForm.fromStoreId))?.name || '-'
+);
+const createToStoreName = computed(() => {
+  if (!userStore.isSuperAdmin) return userStore.user?.store?.name || currentStoreName.value;
+  return stores.value.find((item) => item.id === Number(createForm.toStoreId))?.name || '-';
+});
 const destinationStores = computed(() => {
   const fromId = userStore.isSuperAdmin
     ? Number(createForm.fromStoreId)
@@ -737,16 +813,9 @@ async function reload() {
 }
 
 function search() {
-  if (query.value.status === 'pendingConfirm') {
-    query.value.status = '';
-    query.value.pending = '';
-    query.value.overdue = '';
-    query.value.pendingConfirm = '1';
-  } else if (query.value.status !== undefined && query.value.status !== '') {
-    query.value.pending = '';
-    query.value.overdue = '';
-    query.value.pendingConfirm = '';
-  }
+  query.value.pending = '';
+  query.value.overdue = '';
+  query.value.pendingConfirm = '';
   handleSearch();
   loadStats();
 }
@@ -768,10 +837,10 @@ function applyStatus(status) {
 }
 
 function applyPendingConfirm() {
-  query.value.status = '';
+  query.value.status = 'pendingConfirm';
   query.value.pending = '';
   query.value.overdue = '';
-  query.value.pendingConfirm = '1';
+  query.value.pendingConfirm = '';
   handleSearch();
   loadStats();
 }
@@ -851,19 +920,43 @@ function removeCreateItem(index) {
   createForm.items.splice(index, 1);
 }
 
+async function validateTransferForm() {
+  if (createFormRef.value) {
+    try {
+      await createFormRef.value.validate();
+    } catch {
+      return false;
+    }
+  }
+  if (!createForm.fromStoreId || !createForm.toStoreId) {
+    ElMessage.warning('请选择调出门店和调入门店');
+    return false;
+  }
+  if (Number(createForm.fromStoreId) === Number(createForm.toStoreId)) {
+    ElMessage.warning('调出门店和调入门店不能相同');
+    return false;
+  }
+  if (createForm.expectedReturnDate < createForm.transferDate) {
+    ElMessage.warning('预计归还日期不能早于调拨日期');
+    return false;
+  }
+  if (createForm.items.some((item) => !item.itemName || !item.unit || Number(item.quantity) <= 0)) {
+    ElMessage.warning('请完整填写每项明细的名称、数量和单位');
+    return false;
+  }
+  return true;
+}
+
+async function previewCreate() {
+  if (!(await validateTransferForm())) return;
+  drawerMode.value = 'createPreview';
+}
+
 async function saveCreate() {
   if (saving.value) return;
   saving.value = true;
   try {
-    await createFormRef.value?.validate();
-    if (createForm.expectedReturnDate < createForm.transferDate) {
-      ElMessage.warning('预计归还日期不能早于调拨日期');
-      return;
-    }
-    if (createForm.items.some((item) => !item.itemName || !item.unit || Number(item.quantity) <= 0)) {
-      ElMessage.warning('请完整填写每项明细的名称、数量和单位');
-      return;
-    }
+    if (!(await validateTransferForm())) return;
     await createStoreTransfer(createForm);
     ElMessage.success('调拨申请已提交，等待调出门店确认');
     drawerVisible.value = false;
@@ -877,15 +970,7 @@ async function saveEdit() {
   if (saving.value) return;
   saving.value = true;
   try {
-    await createFormRef.value?.validate();
-    if (createForm.expectedReturnDate < createForm.transferDate) {
-      ElMessage.warning('预计归还日期不能早于调拨日期');
-      return;
-    }
-    if (createForm.items.some((item) => !item.itemName || !item.unit || Number(item.quantity) <= 0)) {
-      ElMessage.warning('请完整填写每项明细的名称、数量和单位');
-      return;
-    }
+    if (!(await validateTransferForm())) return;
     detail.value = await updateStoreTransfer(detail.value.id, createForm);
     drawerMode.value = 'detail';
     ElMessage.success('调拨已修改');
@@ -998,6 +1083,24 @@ async function confirmReturn(row) {
   }
 }
 
+async function cancelReturn(row) {
+  if (!detail.value?.permissions?.canSubmitReturn || row.status !== TRANSFER_RETURN_STATUS.PENDING)
+    return;
+  await ElMessageBox.confirm(
+    `确认取消归还「${row.itemName} ${quantityText(row.quantity)}」？`,
+    '取消归还申请',
+    { type: 'warning' }
+  );
+  saving.value = true;
+  try {
+    detail.value = await deleteStoreTransferReturn(detail.value.id, row.id);
+    ElMessage.success('已取消归还申请');
+    await reload();
+  } finally {
+    saving.value = false;
+  }
+}
+
 function openExpectedDate() {
   expectedDate.value = formatDateOnly(detail.value.expectedReturnDate, '');
   expectedDateVisible.value = true;
@@ -1048,17 +1151,41 @@ watch(
   }
 );
 
-onMounted(async () => {
-  stores.value = (await getTransferStores()) || [];
+function applyRouteFilters() {
+  const hasFilterQuery = ['status', 'pending', 'pendingConfirm', 'overdue', 'storeId'].some(
+    (key) => route.query[key] !== undefined
+  );
+  if (!hasFilterQuery) return false;
+  query.value.status = '';
+  query.value.pending = '';
+  query.value.pendingConfirm = '';
+  query.value.overdue = '';
   const routeStatus = Number(route.query.status);
   if (route.query.status !== undefined && Object.values(TRANSFER_STATUS).includes(routeStatus)) {
     query.value.status = routeStatus;
+  } else if (route.query.pendingConfirm === '1') {
+    query.value.status = 'pendingConfirm';
   }
   if (route.query.pending === '1') query.value.pending = '1';
   if (route.query.overdue === '1') query.value.overdue = '1';
-  if (userStore.isSuperAdmin && route.query.storeId) query.value.storeId = Number(route.query.storeId);
+  if (userStore.isSuperAdmin) {
+    query.value.storeId = route.query.storeId ? Number(route.query.storeId) : '';
+  }
+  pagination.page = 1;
+  return true;
+}
+
+onMounted(async () => {
+  stores.value = (await getTransferStores()) || [];
+  applyRouteFilters();
   resetCreateForm();
   await reload();
+});
+
+onActivated(async () => {
+  if (applyRouteFilters()) {
+    await reload();
+  }
 });
 </script>
 

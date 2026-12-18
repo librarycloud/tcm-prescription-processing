@@ -29,23 +29,39 @@ service.interceptors.response.use(
       if (body.code === 0) return body.data;
       const message = body.message || '请求失败';
       ElMessage.error(message);
-      return Promise.reject(new Error(message));
+      const err = new Error(message);
+      err.reportedByInterceptor = true;
+      return Promise.reject(err);
     }
 
     const message = '接口返回格式异常，请检查后端地址或 /api 代理配置';
     ElMessage.error(message);
-    return Promise.reject(new Error(message));
+    const err = new Error(message);
+    err.reportedByInterceptor = true;
+    return Promise.reject(err);
   },
-  (error) => {
+  async (error) => {
     const status = error.response?.status;
-    const message = error.response?.data?.message || error.message || '网络异常，请稍后重试';
+    let payloadMessage = error.response?.data?.message;
+    if (!payloadMessage && error.response?.data instanceof Blob) {
+      try {
+        const text = await error.response.data.text();
+        const parsed = JSON.parse(text);
+        if (parsed?.message) payloadMessage = parsed.message;
+      } catch {
+        // Non-JSON blob error body
+      }
+    }
+    const message = payloadMessage || error.message || '网络异常，请稍后重试';
 
     
     if (status === 401) {
       // 如果是登录接口自身的 401，直接抛出后端原本的提示（如：账号密码错误），不触发全局的过期弹窗
       if (error.config && error.config.url && error.config.url.includes('/login')) {
         ElMessage.error(message);
-        return Promise.reject(new Error(message));
+        const err = new Error(message);
+        err.reportedByInterceptor = true;
+        return Promise.reject(err);
       }
 
       if (!isRedirectingToLogin) {
@@ -65,11 +81,14 @@ service.interceptors.response.use(
           isRedirectingToLogin = false;
         }, 2000);
       }
+      error.reportedByInterceptor = true;
       return Promise.reject(error);
     }
 
     ElMessage.error(message);
-    return Promise.reject(new Error(message));
+    const err = new Error(message);
+    err.reportedByInterceptor = true;
+    return Promise.reject(err);
   }
 );
 

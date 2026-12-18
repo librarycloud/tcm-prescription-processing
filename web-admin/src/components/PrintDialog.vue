@@ -152,8 +152,8 @@ async function printLabels() {
   window.setTimeout(cleanup, 60000);
 
   try {
-    await printPackageCount(props.packageInfo.id);
-    emit('printed');
+    const updated = await printPackageCount(props.packageInfo.id);
+    emit('printed', updated);
   } catch (e) {
     console.error('Failed to increment print count', e);
   }

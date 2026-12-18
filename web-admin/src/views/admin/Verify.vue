@@ -101,9 +101,19 @@
                   class="tracking-input"
                 />
               </div>
-              <div v-if="Number(form.pickupMethod) === 0 || Number(form.pickupMethod) === 1" class="proxy-row" style="margin-top: 12px; display: flex; gap: 8px;">
+              <div v-if="Number(form.pickupMethod) === 0 || Number(form.pickupMethod) === 1" class="proxy-row">
                 <el-input v-model="form.pickupProxyName" placeholder="代领人姓名 (选填)" :disabled="isPicked(packageInfo.status)" />
                 <el-input v-model="form.pickupProxyPhone" placeholder="代领人手机号 (选填)" :disabled="isPicked(packageInfo.status)" />
+              </div>
+              <div v-if="relatedPackages.length && !isPicked(packageInfo.status)" class="related-packages-box">
+                <div class="related-title">同收件人待核销包裹（可勾选合并核销）</div>
+                <el-checkbox-group v-model="selectedRelatedPackageIds">
+                  <div v-for="item in relatedPackages" :key="item.id" class="related-package-item">
+                    <el-checkbox :value="item.id">
+                      {{ formatPickupCode(item.pickupCode) }} · {{ item.itemName || '-' }}
+                    </el-checkbox>
+                  </div>
+                </el-checkbox-group>
               </div>
               <el-button
                 type="success"
@@ -121,7 +131,11 @@
     <ConfirmDialog
       v-model="confirmVisible"
       title="再次确认核销"
-      :content="`确认将“${packageInfo?.itemName || '-'}”（取货码 ${formatPickupCode(packageInfo?.pickupCode) || '-'}）按“${pickupMethodText(form.pickupMethod)}”方式核销吗？`"
+      :content="
+        selectedRelatedPackageIds.length
+          ? `确认将“${packageInfo?.itemName || '-'}”等 ${1 + selectedRelatedPackageIds.length} 个包裹按“${pickupMethodText(form.pickupMethod)}”方式核销吗？`
+          : `确认将“${packageInfo?.itemName || '-'}”（取货码 ${formatPickupCode(packageInfo?.pickupCode) || '-'}）按“${pickupMethodText(form.pickupMethod)}”方式核销吗？`
+      "
       confirm-type="success"
       :loading="verifyLoading"
       @confirm="handleVerify"
@@ -137,7 +151,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import QRCodeCard from '@/components/QRCodeCard.vue';
 import StatusTag from '@/components/StatusTag.vue';
 import TrackingNumberInput from '@/components/TrackingNumberInput.vue';
-import { getAdminPackageByPickupCode, verifyPackage } from '@/api/package';
+import { getAdminPackageByPickupCode, getRelatedPackages, verifyPackage } from '@/api/package';
 import { formatDate } from '@/utils/date';
 import {
   formatPickupCode,
@@ -165,11 +179,15 @@ const lookupLoading = ref(false);
 const verifyLoading = ref(false);
 const confirmVisible = ref(false);
 const packageInfo = ref(null);
+const relatedPackages = ref([]);
+const selectedRelatedPackageIds = ref([]);
 
 const form = reactive({
   pickupCode: '',
   pickupMethod: null,
-  expressTrackingNo: ''
+  expressTrackingNo: '',
+  pickupProxyName: '',
+  pickupProxyPhone: ''
 });
 
 const rules = {
@@ -190,8 +208,12 @@ function handleCodeInput(value) {
   form.pickupCode = pickupCode;
   if (normalizePickupCode(packageInfo.value?.pickupCode) !== normalizePickupCode(pickupCode)) {
     packageInfo.value = null;
+    relatedPackages.value = [];
+    selectedRelatedPackageIds.value = [];
     form.pickupMethod = null;
     form.expressTrackingNo = '';
+    form.pickupProxyName = '';
+    form.pickupProxyPhone = '';
   }
 }
 
@@ -201,10 +223,18 @@ async function handleLookup() {
 
   lookupLoading.value = true;
   try {
-    const data = await getAdminPackageByPickupCode(normalizePickupCode(form.pickupCode));
+    const code = normalizePickupCode(form.pickupCode);
+    const [data, related] = await Promise.all([
+      getAdminPackageByPickupCode(code),
+      getRelatedPackages(code).catch(() => [])
+    ]);
     packageInfo.value = data;
+    relatedPackages.value = Array.isArray(related) ? related : [];
+    selectedRelatedPackageIds.value = [];
     form.pickupMethod = data.pickupMethod ?? null;
     form.expressTrackingNo = data.expressTrackingNo || '';
+    form.pickupProxyName = data.pickupProxyName || '';
+    form.pickupProxyPhone = data.pickupProxyPhone || '';
     if (isPicked(data.status)) ElMessage.warning('该包裹已经核销');
   } finally {
     lookupLoading.value = false;
@@ -227,10 +257,14 @@ async function handleVerify() {
   if (!packageInfo.value) return;
   verifyLoading.value = true;
   try {
+    const isSelfOrProxy = [0, 1].includes(Number(form.pickupMethod));
     packageInfo.value = await verifyPackage(
       normalizePickupCode(packageInfo.value.pickupCode),
       form.pickupMethod,
-      form.expressTrackingNo
+      form.expressTrackingNo,
+      isSelfOrProxy ? form.pickupProxyName.trim() : '',
+      isSelfOrProxy ? form.pickupProxyPhone.trim() : '',
+      selectedRelatedPackageIds.value
     );
     confirmVisible.value = false;
     ElMessage.success('核销成功');
@@ -351,10 +385,17 @@ onMounted(() => {
   width: auto;
 }
 
-.tracking-row {
+.tracking-row,
+.proxy-row,
+.related-packages-box {
   grid-column: 1 / -1;
   width: 100%;
   min-width: 0;
+}
+
+.proxy-row {
+  display: flex;
+  gap: 8px;
 }
 
 .tracking-input {

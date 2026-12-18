@@ -16,7 +16,7 @@
           :value="template.id"
         />
       </el-select>
-      <el-input-number v-model="copies" :min="1" :max="20" aria-label="打印份数" />
+      <el-input-number v-model="copies" :min="1" :max="20" :precision="0" :value-on-clear="1" aria-label="打印份数" />
       <span class="template-hint">可在打印设置中维护本门店模板</span>
     </div>
 
@@ -43,7 +43,7 @@
     </section>
 
     <div ref="printAreaRef" class="print-area">
-      <div v-for="copy in copies" :key="copy" class="label-copy">
+      <div v-for="copy in normalizedCopies" :key="copy" class="label-copy">
         <PrintLabel
           v-if="planInfo && activeTemplate"
           :key="`${activeTemplate.id}-${copy}`"
@@ -68,7 +68,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Printer } from '@element-plus/icons-vue';
 import PrintLabel from '@/components/PrintLabel.vue';
 import UsageMethodInput from '@/components/UsageMethodInput.vue';
@@ -94,9 +94,13 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'usage-method-saved']);
 const printAreaRef = ref(null);
 const copies = ref(1);
+const normalizedCopies = computed(() => Math.max(1, Math.min(20, Math.trunc(Number(copies.value) || 1))));
 const printUsageMethod = ref('');
 const savingUsageMethod = ref(false);
 const qrDataUrl = ref('');
+let loadTemplateSequence = 0;
+let qrSequence = 0;
+let activePrintCleanup = null;
 const fallbackTemplate = computed(() =>
   props.templateType === PACKAGE_PICKUP_TEMPLATE_TYPE
     ? DEFAULT_PICKUP_TEMPLATE
@@ -136,17 +140,20 @@ const usageMethodChanged = computed(
 );
 
 async function loadTemplates() {
+  const seq = ++loadTemplateSequence;
   try {
     const data = await getPrintTemplates({
       type: props.templateType,
       storeId: props.planInfo?.storeId || props.planInfo?.store?.id
     });
+    if (seq !== loadTemplateSequence) return;
     const available = data?.templates?.filter((template) => template.enabled) || [];
     templates.value = available.length ? available : [fallbackTemplate.value];
     selectedTemplateId.value = (
       available.find((template) => template.isDefault) || templates.value[0]
     ).id;
   } catch {
+    if (seq !== loadTemplateSequence) return;
     templates.value = [fallbackTemplate.value];
     selectedTemplateId.value = fallbackTemplate.value.id;
     ElMessage.warning('打印模板加载失败，已使用本地默认模板');
@@ -154,20 +161,35 @@ async function loadTemplates() {
 }
 
 watch(
-  () => [props.modelValue, props.templateType, props.planInfo?.id],
-  ([visible]) => {
+  () => [
+    props.modelValue,
+    props.templateType,
+    props.planInfo?.id,
+    props.planInfo?.qrContent,
+    props.planInfo?.scanToken,
+    props.planInfo?.package?.pickupQrContent,
+    props.planInfo?.pickupCode
+  ],
+  ([visible], [prevVisible] = []) => {
     if (!visible) return;
+    if (!prevVisible) copies.value = 1;
     resetUsageMethod();
     loadTemplates();
+    const seq = ++qrSequence;
+    qrDataUrl.value = '';
     const qrContent =
       props.templateType === PROCESSING_TEMPLATE_TYPE
         ? props.planInfo?.qrContent ||
           (props.planInfo?.scanToken ? `TCM:PLAN:1:${props.planInfo.scanToken}` : '')
-        : props.planInfo?.package?.pickupQrContent || '';
+        : props.planInfo?.package?.pickupQrContent ||
+          props.planInfo?.package?.pickupCode ||
+          props.planInfo?.pickupCode ||
+          '';
+    if (!qrContent) return;
     createQRCodeDataUrl(qrContent, {
       width: 360
     }).then((value) => {
-      qrDataUrl.value = value;
+      if (seq === qrSequence) qrDataUrl.value = value;
     });
   },
   { immediate: true }
@@ -193,12 +215,25 @@ async function saveUsageMethod() {
 function appendPrintStyles(targetDocument) {
   const template = activeTemplate.value;
   const style = targetDocument.createElement('style');
-  style.textContent = `${printLabelCss}\n@page { size: ${template.widthMm}mm ${template.heightMm}mm; margin: 0 !important; }\nhtml, body { width: ${template.widthMm}mm; margin: 0 !important; padding: 0 !important; background: var(--el-bg-color); }\n.print-area { display: block; width: ${template.widthMm}mm; margin: 0 !important; padding: 0 !important; }\n.label-copy { width: ${template.widthMm}mm; height: ${template.heightMm}mm; margin: 0 !important; padding: 0 !important; overflow: hidden; break-after: page; page-break-after: always; }\n.label-copy:last-child { break-after: auto; page-break-after: auto; }\n.print-label { margin: 0 !important; border: 0 !important; }`;
+  style.textContent = `${printLabelCss}\n@page { size: ${template.widthMm}mm ${template.heightMm}mm; margin: 0 !important; }\nhtml, body { width: ${template.widthMm}mm; margin: 0 !important; padding: 0 !important; background: #fff; }\n.print-area { display: block; width: ${template.widthMm}mm; margin: 0 !important; padding: 0 !important; }\n.label-copy { width: ${template.widthMm}mm; height: ${template.heightMm}mm; margin: 0 !important; padding: 0 !important; overflow: hidden; break-after: page; page-break-after: always; }\n.label-copy:last-child { break-after: auto; page-break-after: auto; }\n.print-label { margin: 0 !important; border: 0 !important; }`;
   targetDocument.head.appendChild(style);
+}
+
+function waitForImages(targetDocument) {
+  return Promise.all(
+    Array.from(targetDocument.images).map((image) => {
+      if (image.complete && image.naturalWidth > 0) return Promise.resolve();
+      return new Promise((resolve) => {
+        image.addEventListener('load', resolve, { once: true });
+        image.addEventListener('error', resolve, { once: true });
+      });
+    })
+  );
 }
 
 async function printLabels() {
   if (!printAreaRef.value || !activeTemplate.value) return;
+  if (activePrintCleanup) activePrintCleanup();
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.className = 'print-frame';
@@ -211,13 +246,27 @@ async function printLabels() {
   printDocument.close();
   appendPrintStyles(printDocument);
   printDocument.body.appendChild(printAreaRef.value.cloneNode(true));
+  await waitForImages(printDocument);
   await new Promise((resolve) => window.requestAnimationFrame(resolve));
-  const cleanup = () => iframe.remove();
+  let timer = null;
+  const cleanup = () => {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timer = null;
+    }
+    iframe.remove();
+    if (activePrintCleanup === cleanup) activePrintCleanup = null;
+  };
+  activePrintCleanup = cleanup;
   iframe.contentWindow.addEventListener('afterprint', cleanup, { once: true });
   iframe.contentWindow.focus();
   iframe.contentWindow.print();
-  window.setTimeout(cleanup, 60000);
+  timer = window.setTimeout(cleanup, 60000);
 }
+
+onBeforeUnmount(() => {
+  if (activePrintCleanup) activePrintCleanup();
+});
 </script>
 
 <style scoped>
@@ -262,8 +311,10 @@ async function printLabels() {
 }
 .print-area {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: center;
+  gap: 16px;
   min-height: 300px;
   padding: 28px;
   overflow: auto;

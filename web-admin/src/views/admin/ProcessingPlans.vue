@@ -22,7 +22,7 @@
           <el-radio-button value="calendar">日历</el-radio-button>
           <el-radio-button value="pickup">待领取</el-radio-button>
         </el-radio-group>
-        <el-button v-if="canEditQueue" :icon="RefreshRight" @click="restoreQueue">
+        <el-button v-if="canEditQueue" :icon="RefreshRight" :loading="restoringQueue" @click="restoreQueue">
           恢复默认排序
         </el-button>
         <el-button v-if="mode !== 'pickup'" type="primary" :icon="Plus" @click="openCreate">
@@ -119,7 +119,12 @@
       <el-card v-if="activeView === 'all'" shadow="never">
         <el-form class="filters" inline @submit.prevent>
           <el-form-item label="搜索">
-            <el-input v-model.trim="query.keyword" clearable placeholder="姓名、手机号或备注" />
+            <el-input
+              v-model.trim="query.keyword"
+              clearable
+              placeholder="姓名、手机号或备注"
+              @keyup.enter="search"
+            />
           </el-form-item>
           <el-form-item label="状态">
             <el-select v-model="query.status" clearable placeholder="全部状态" @change="search">
@@ -162,16 +167,6 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item v-if="userStore.isSuperAdmin" label="门店">
-            <el-select v-model="query.storeId" clearable placeholder="全部门店" @change="search">
-              <el-option
-                v-for="item in stores"
-                :key="item.id"
-                :label="item.name"
-                :value="item.id"
-              />
-            </el-select>
-          </el-form-item>
           <el-form-item>
             <el-button type="primary" :icon="Search" @click="search">查询</el-button>
             <el-button @click="resetFilters">重置</el-button>
@@ -180,15 +175,17 @@
       </el-card>
 
       <el-card shadow="never">
-        <PlanTable
-          :rows="list"
-          :loading="loading"
-          :show-store="userStore.isSuperAdmin"
-          :queue-editable="canEditQueue"
-          :view="activeView"
-          @queue-change="saveManualQueue"
-          @action="handleAction"
-        />
+        <div ref="listTableContainerRef">
+          <PlanTable
+            :rows="list"
+            :loading="loading"
+            :show-store="userStore.isSuperAdmin"
+            :queue-editable="canEditQueue"
+            :view="activeView"
+            @queue-change="saveManualQueue"
+            @action="handleAction"
+          />
+        </div>
         <Pagination
           v-model:page="pagination.page"
           v-model:page-size="pagination.pageSize"
@@ -211,7 +208,12 @@
           <div class="section-heading">
             <div>
               <h2>{{ selectedDateText }}</h2>
-              <span>共 {{ calendarList.length }} 项加工计划</span>
+              <span>
+                共 {{ calendarTotal }} 项加工计划
+                <template v-if="calendarTotal > calendarList.length">
+                  （仅展示前 {{ calendarList.length }} 项）
+                </template>
+              </span>
             </div>
             <el-button :icon="Refresh" circle title="刷新" @click="loadCalendarDay" />
           </div>
@@ -278,13 +280,18 @@
       <template #header>
         <div class="drawer-header">
           <span>加工计划详情</span>
-          <el-dropdown @command="openPlanPrint">
-            <el-button type="primary" size="small" :icon="Printer">打印标签</el-button>
+          <el-dropdown :disabled="detailLoading || !detailPlan" @command="openPlanPrint">
+            <el-button type="primary" size="small" :icon="Printer" :disabled="detailLoading || !detailPlan">打印标签</el-button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="processing">打印加工标签</el-dropdown-item>
                 <el-dropdown-item command="packaging">打印包装标签</el-dropdown-item>
-                <el-dropdown-item command="pickup">打印取货标签</el-dropdown-item>
+                <el-dropdown-item
+                  command="pickup"
+                  :disabled="!detailPlan?.package && !detailPlan?.pickupCode"
+                >
+                  打印取货标签
+                </el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -354,7 +361,7 @@
             {{ detailPlan.scheduleType === SCHEDULE_TYPES.NOTICE ? '等待顾客通知' : '指定日期' }}
           </el-descriptions-item>
           <el-descriptions-item label="计划开工日期">
-            {{ detailPlan.processDate ? String(detailPlan.processDate).slice(0, 10) : '-' }}
+            {{ dateText(detailPlan.processDate) || '-' }}
           </el-descriptions-item>
           <el-descriptions-item label="开始加工时间">
             {{ formatDate(detailPlan.startDate) }}
@@ -644,7 +651,7 @@
             reserve-keyword
             :remote-method="loadPrescriptionOptions"
             :loading="prescriptionLoading"
-            :disabled="metadataOnlyEdit"
+            :disabled="Boolean(editingId)"
             style="width: 100%"
             placeholder="输入处方编号、姓名或手机号搜索"
             @visible-change="onPrescriptionVisibleChange"
@@ -701,6 +708,7 @@
               v-model="form.batchNo"
               :min="1"
               :max="999"
+              :precision="0"
               :disabled="metadataOnlyEdit"
             />
           </el-form-item>
@@ -708,7 +716,8 @@
             <el-input-number
               v-model="form.totalDose"
               :min="1"
-              :max="999"
+              :max="9999"
+              :precision="0"
               :disabled="metadataOnlyEdit"
             />
           </el-form-item>
@@ -716,7 +725,8 @@
             <el-input-number
               v-model="form.bagCount"
               :min="1"
-              :max="9999"
+              :max="99999"
+              :precision="0"
               :disabled="metadataOnlyEdit"
             />
           </el-form-item>
@@ -725,6 +735,7 @@
               v-model="form.volumeMl"
               :min="1"
               :max="99999"
+              :precision="0"
               :disabled="metadataOnlyEdit"
             />
           </el-form-item>
@@ -913,6 +924,7 @@
                   v-model="batchForm.totalDose"
                   :min="1"
                   :max="9999"
+                  :precision="0"
                   size="small"
                   :controls="false"
                   @change="generateBatchPlans"
@@ -922,6 +934,7 @@
                   v-model="batchForm.batchCount"
                   :min="1"
                   :max="100"
+                  :precision="0"
                   size="small"
                   :controls="false"
                   @change="generateBatchPlans"
@@ -971,6 +984,7 @@
                   v-model="batchForm.bagsPerDose"
                   :min="1"
                   :max="9999"
+                  :precision="0"
                   :controls="false"
                   @change="syncAllBatchBags"
                 />
@@ -981,6 +995,7 @@
                   v-model="batchForm.volumeMl"
                   :min="1"
                   :max="99999"
+                  :precision="0"
                   :controls="false"
                   @change="syncBatchSettings"
                 />
@@ -1023,7 +1038,7 @@
           <div class="batch-plan-list">
             <section
               v-for="(row, batchIndex) in batchForm.plans"
-              :key="batchIndex"
+              :key="row._uid || batchIndex"
               class="batch-plan-item"
             >
               <div class="batch-plan-header">
@@ -1049,14 +1064,15 @@
               <div class="batch-plan-grid">
                 <div class="batch-field">
                   <span class="batch-field-label required">批次号</span>
-                  <el-input-number v-model="row.batchNo" :min="1" :max="999" :controls="false" />
+                  <el-input-number v-model="row.batchNo" :min="1" :max="999" :precision="0" :controls="false" />
                 </div>
                 <div class="batch-field">
                   <span class="batch-field-label required">剂数</span>
                   <el-input-number
                     v-model="row.totalDose"
                     :min="1"
-                    :max="999"
+                    :max="9999"
+                    :precision="0"
                     :controls="false"
                     @change="syncBatchPlan(row)"
                   />
@@ -1142,7 +1158,7 @@
       </el-form>
       <template #footer>
         <el-button @click="delayVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitDelay">保存安排</el-button>
+        <el-button type="primary" :loading="delaySaving" @click="submitDelay">保存安排</el-button>
       </template>
     </el-dialog>
 
@@ -1161,7 +1177,7 @@
       </el-form>
       <template #footer>
         <el-button @click="noticeVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitNotice">保存</el-button>
+        <el-button type="primary" :loading="noticeSaving" @click="submitNotice">保存</el-button>
       </template>
     </el-dialog>
 
@@ -1261,6 +1277,7 @@ import {
   defineComponent,
   h,
   nextTick,
+  onBeforeUnmount,
   onMounted,
   reactive,
   ref,
@@ -1293,7 +1310,6 @@ import { getStats } from '@/api/package';
 import { getPrescriptions } from '@/api/prescription';
 import { getStores } from '@/api/store';
 import {
-  createProcessingPlan,
   createProcessingPlanBatch,
   createManualProcessingUsage,
   deleteProcessingPhoto,
@@ -1316,15 +1332,16 @@ import { getProcessingEquipment } from '@/api/processingEquipment';
 import { useUserStore } from '@/stores/user';
 import { formatDate } from '@/utils/date';
 import { compressImageForUpload } from '@/utils/imageUpload';
-import { splitDoseBatches } from '@/utils/processingBatches';
+import { splitDoseBatches, datePlusDays } from '@/utils/processingBatches';
 import {
+  isDecoctionProcessTypeObj,
   NOTIFY_STATUS,
   PAYMENT_STATUS,
   PRIORITY,
-  PROCESS_TYPE_CODES,
   PROCESSING_STATUS,
   PROCESSING_STATUS_OPTIONS,
   PROCESSING_STATUS_TAG,
+  requiresEquipmentWorkflowObj,
   SCHEDULE_TYPES
 } from '@/constants/processing';
 import { isValidPhone } from '@/utils/phone';
@@ -1406,9 +1423,13 @@ function workflowDuration(start, end) {
 }
 
 function workflowProgress(row) {
-  const decoction = isDecoctionPlan(row);
-  const steps = decoction ? ['调配', '浸泡', '煎煮', '打包', '完成'] : ['调配', '加工', '完成'];
-  const indexes = decoction
+  const status = Number(row.status);
+  if (status === PROCESSING_STATUS.CANCELLED) return null;
+  const equipmentWorkflow = isEquipmentWorkflowPlan(row);
+  const steps = equipmentWorkflow
+    ? ['调配', '浸泡', '煎煮', '打包', '完成']
+    : ['调配', '加工', '完成'];
+  const indexes = equipmentWorkflow
     ? {
         1: 0,
         2: 1,
@@ -1423,10 +1444,10 @@ function workflowProgress(row) {
   let activeIndex = indexes[stage];
   let currentLabel = workflowStageText(stage);
   if (activeIndex === undefined) {
-    if (Number(row.status) === PROCESSING_STATUS.WAITING) {
+    if (status === PROCESSING_STATUS.WAITING) {
       activeIndex = -1;
       currentLabel = '待开始';
-    } else if (Number(row.status) === PROCESSING_STATUS.PROCESSING) {
+    } else if (status === PROCESSING_STATUS.PROCESSING) {
       activeIndex = 0;
       currentLabel = '调配中';
     } else if (
@@ -1434,7 +1455,7 @@ function workflowProgress(row) {
         PROCESSING_STATUS.FINISHED,
         PROCESSING_STATUS.READY_PICKUP,
         PROCESSING_STATUS.PICKED
-      ].includes(Number(row.status))
+      ].includes(status)
     ) {
       activeIndex = steps.length - 1;
       currentLabel = '加工完成';
@@ -1501,7 +1522,12 @@ function planStage(row, view) {
   ) {
     return { label: '逾期未开工', type: 'warning' };
   }
-  if (view === 'today-all' && row.finishDate && dateText(row.finishDate) === todayText()) {
+  if (
+    view === 'today-all' &&
+    row.status === PROCESSING_STATUS.FINISHED &&
+    row.finishDate &&
+    dateText(row.finishDate) === todayText()
+  ) {
     return { label: '已完成', type: 'success' };
   }
   return {
@@ -1580,14 +1606,15 @@ const PlanTable = defineComponent({
                           h('div', { class: 'queue-cell' }, [
                             props.queueEditable
                               ? h(ElInputNumber, {
-                                  modelValue: row.queueOrder || 1,
+                                  modelValue: row.queueOrder ?? 1,
                                   min: 1,
+                                  precision: 0,
                                   controls: false,
                                   size: 'small',
                                   'onUpdate:modelValue': (value) => {
                                     row.queueOrder = value;
                                   },
-                                  onChange: () => emit('queue-change', row)
+                                  onChange: (value) => emit('queue-change', row, value)
                                 })
                               : h(
                                   'strong',
@@ -1681,7 +1708,7 @@ const PlanTable = defineComponent({
                       const text =
                         row.scheduleType === SCHEDULE_TYPES.NOTICE
                           ? '等待通知'
-                          : String(row.processDate || '').slice(0, 10);
+                          : dateText(row.processDate) || '-';
                       return row.status === PROCESSING_STATUS.WAITING
                         ? h(
                             ElButton,
@@ -1894,12 +1921,19 @@ const listViews = [
 ];
 const activeView = ref(listViews.includes(route.query.view) ? route.query.view : 'today-all');
 const calendarLoading = ref(false);
+const calendarList = ref([]);
+const calendarTotal = ref(0);
 const prescriptionLoading = ref(false);
 const finishDialogVisible = ref(false);
 const finishingPlan = ref(null);
 const finishing = ref(false);
 const saving = ref(false);
-const calendarList = ref([]);
+const delaySaving = ref(false);
+const noticeSaving = ref(false);
+const generatingPackage = ref(false);
+const restoringQueue = ref(false);
+const listTableContainerRef = ref(null);
+const defaultNotifyTypeId = ref(null);
 const prescriptions = ref([]);
 const processTypes = ref([]);
 const doctors = ref([]);
@@ -1979,31 +2013,53 @@ const {
     bindDragRows();
     return data;
   },
-  { keyword: '', status: '', processTypeId: '', doctorId: '', storeId: '' },
+  {
+    keyword: '',
+    status: '',
+    processTypeId: '',
+    doctorId: '',
+    storeId: userStore.isSuperAdmin && route.query.storeId ? Number(route.query.storeId) : ''
+  },
   { pageSize: 20 }
 );
+
+let detailLoadSequence = 0;
 
 function releaseDetailPhotos() {
   detailPhotoUrls.value.forEach((item) => URL.revokeObjectURL(item.url));
   detailPhotoUrls.value = [];
 }
 
+onBeforeUnmount(() => {
+  releaseDetailPhotos();
+});
+
 async function loadDetailWorkflow(planId) {
+  const sequence = ++detailLoadSequence;
   detailLoading.value = true;
   releaseDetailPhotos();
   try {
     const workflow = await getProcessingWorkflow(planId);
+    if (sequence !== detailLoadSequence || !detailVisible.value) return;
     detailPlan.value = workflow;
-    const photos = await Promise.all(
+    const results = await Promise.allSettled(
       (workflow.photos || []).map(async (photo) => ({
         id: photo.id,
         url: URL.createObjectURL(await getProcessingPhoto(workflow.id, photo.id))
       }))
     );
-    if (detailVisible.value && detailPlan.value?.id === planId) detailPhotoUrls.value = photos;
-    else photos.forEach((item) => URL.revokeObjectURL(item.url));
+    const photos = results
+      .filter((item) => item.status === 'fulfilled' && item.value?.url)
+      .map((item) => item.value);
+    if (sequence === detailLoadSequence && detailVisible.value && detailPlan.value?.id === planId) {
+      detailPhotoUrls.value = photos;
+    } else {
+      photos.forEach((item) => URL.revokeObjectURL(item.url));
+    }
   } finally {
-    detailLoading.value = false;
+    if (sequence === detailLoadSequence) {
+      detailLoading.value = false;
+    }
   }
 }
 
@@ -2025,7 +2081,11 @@ async function handleDetailPhotoUpload(uploadFile) {
     ElMessage.success('照片已上传');
     await loadDetailWorkflow(detailPlan.value.id);
   } catch (error) {
-    if (error.photoPreparationFailed) ElMessage.error(error.message || '图片压缩失败');
+    if (error.photoPreparationFailed) {
+      ElMessage.error(error.message || '图片压缩失败');
+    } else if (!error.reportedByInterceptor) {
+      ElMessage.error(error.message || '照片上传失败');
+    }
   } finally {
     detailPhotoUploading.value = false;
     detailPhotoUploadProgress.value = 0;
@@ -2213,8 +2273,19 @@ const statusQuickInfo = computed(() => {
   return { label: '当前状态不可操作', type: 'info', confirmText: '确定' };
 });
 
+let batchPlanUidCounter = 0;
+function nextBatchPlanUid() {
+  return `batch-plan-${++batchPlanUidCounter}`;
+}
+
 function dateText(value) {
+  if (!value) return '';
+  if (typeof value === 'string') {
+    const match = /^(\d{4}-\d{2}-\d{2})$/.exec(value.trim());
+    if (match) return match[1];
+  }
   const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
   const pad = (number) => String(number).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
@@ -2233,13 +2304,14 @@ function notifyTypeText(value) {
   return notifyTypes.value.find((item) => item.value === value)?.label || value || '不提醒';
 }
 function isDecoctionProcessType(processTypeId) {
-  return (
-    processTypes.value.find((item) => Number(item.id) === Number(processTypeId))?.code ===
-    PROCESS_TYPE_CODES.DECOCTION
-  );
+  const found = processTypes.value.find((item) => Number(item.id) === Number(processTypeId));
+  return isDecoctionProcessTypeObj(found);
 }
 function isDecoctionPlan(plan) {
-  return plan?.processType?.code === PROCESS_TYPE_CODES.DECOCTION;
+  return isDecoctionProcessTypeObj(plan?.processType);
+}
+function isEquipmentWorkflowPlan(plan) {
+  return requiresEquipmentWorkflowObj(plan?.processType);
 }
 function batchBagCount(plan) {
   if (!batchForm.plans.includes(plan)) return Number(plan?.bagCount || 0);
@@ -2292,6 +2364,7 @@ function validateDecoctionFields(plan, prefix = '') {
 }
 function createBatchPlan(batchNo, source = {}) {
   return {
+    _uid: nextBatchPlanUid(),
     batchNo,
     processTypeId: source.processTypeId ?? null,
     totalDose: source.totalDose ?? 1,
@@ -2302,7 +2375,7 @@ function createBatchPlan(batchNo, source = {}) {
     processDate:
       source.scheduleType === SCHEDULE_TYPES.NOTICE ? '' : source.processDate || todayText(),
     priority: source.priority ?? PRIORITY.NORMAL,
-    notifyType: source.notifyType ?? null,
+    notifyType: source.notifyType ?? defaultNotifyTypeId.value ?? null,
     paymentStatus: source.paymentStatus ?? PAYMENT_STATUS.PAID,
     pickupMethod: source.pickupMethod ?? PICKUP_METHOD_OPTIONS[0].value,
     expressAddress: source.expressAddress || '',
@@ -2322,7 +2395,7 @@ function resetBatchForm() {
     bagsPerDose: 2,
     volumeMl: 200,
     usageMethod: '',
-    notifyType: null,
+    notifyType: defaultNotifyTypeId.value ?? null,
     paymentStatus: PAYMENT_STATUS.PAID,
     prescription: {
       storeId: userStore.isSuperAdmin ? query.storeId || null : null,
@@ -2340,10 +2413,10 @@ function resetBatchForm() {
   });
 }
 function generateBatchPlans() {
-  const count = Math.min(Math.max(Number(batchForm.batchCount) || 1, 1), 100);
+  const count = Math.min(Math.max(Math.trunc(Number(batchForm.batchCount)) || 1, 1), 100);
   const firstPlan = batchForm.plans[0] || createBatchPlan(1);
   const doseBatches = splitDoseBatches(batchForm.totalDose, count, todayText());
-  batchForm.batchCount = count;
+  batchForm.batchCount = doseBatches.length;
   batchForm.plans = doseBatches.map((doseBatch, index) => {
     const plan = createBatchPlan(index + 1, batchForm.plans[index] || firstPlan);
     plan.totalDose = doseBatch.totalDose;
@@ -2354,8 +2427,22 @@ function generateBatchPlans() {
   syncBatchSettings();
 }
 function addBatchPlan() {
-  batchForm.batchCount = Math.min(batchForm.plans.length + 1, 100);
-  generateBatchPlans();
+  if (batchForm.plans.length >= 100) return ElMessage.warning('单次最多创建 100 个加工批次');
+  const last = batchForm.plans[batchForm.plans.length - 1] || createBatchPlan(1);
+  const maxBatchNo = batchForm.plans.reduce((max, item) => Math.max(max, Number(item.batchNo) || 0), 0);
+  const nextDate =
+    last.scheduleType === SCHEDULE_TYPES.DATE && last.processDate
+      ? datePlusDays(last.processDate, Math.max(1, Number(last.totalDose) || 1))
+      : todayText();
+  const added = createBatchPlan(maxBatchNo + 1, {
+    ...last,
+    totalDose: 1,
+    processDate: nextDate
+  });
+  batchForm.plans.push(added);
+  batchForm.batchCount = batchForm.plans.length;
+  batchForm.totalDose = batchForm.plans.reduce((sum, item) => sum + (Number(item.totalDose) || 0), 0);
+  syncBatchPlan(added);
 }
 function removeBatchPlan(index) {
   if (batchForm.plans.length === 1) return;
@@ -2364,31 +2451,44 @@ function removeBatchPlan(index) {
     plan.batchNo = planIndex + 1;
   });
   batchForm.batchCount = batchForm.plans.length;
-  generateBatchPlans();
+  batchForm.totalDose = batchForm.plans.reduce((sum, item) => sum + (Number(item.totalDose) || 0), 0);
 }
 function copyPreviousBatch(index) {
   if (index <= 0) return ElMessage.warning('第一批没有上一批可复制');
-  const currentBatchNo = batchForm.plans[index].batchNo;
-  Object.assign(
-    batchForm.plans[index],
-    createBatchPlan(currentBatchNo, batchForm.plans[index - 1]),
-    {
-      batchNo: currentBatchNo
-    }
-  );
+  const target = batchForm.plans[index];
+  const prev = batchForm.plans[index - 1];
+  const currentBatchNo = target.batchNo;
+  const currentUid = target._uid;
+  const targetDose = target.totalDose;
+  Object.assign(target, createBatchPlan(currentBatchNo, prev), {
+    _uid: currentUid,
+    batchNo: currentBatchNo,
+    totalDose: targetDose
+  });
+  syncBatchPlan(target);
 }
+
+let calendarSequence = 0;
+let calendarDaySequence = 0;
 
 async function loadStats() {
   Object.assign(stats, await getStats({ storeId: currentStoreId() }));
 }
 async function loadCalendar() {
-  calendarCounts.value = await getProcessingCalendar({
-    month: monthText(calendarDate.value),
-    storeId: currentStoreId()
-  });
-  await loadCalendarDay();
+  const seq = ++calendarSequence;
+  const [counts] = await Promise.all([
+    getProcessingCalendar({
+      month: monthText(calendarDate.value),
+      storeId: currentStoreId()
+    }),
+    loadCalendarDay()
+  ]);
+  if (seq === calendarSequence) {
+    calendarCounts.value = counts || {};
+  }
 }
 async function loadCalendarDay() {
+  const seq = ++calendarDaySequence;
   calendarLoading.value = true;
   try {
     const data = await getProcessingPlans({
@@ -2397,9 +2497,14 @@ async function loadCalendarDay() {
       page: 1,
       pageSize: 100
     });
-    calendarList.value = data?.list || [];
+    if (seq === calendarDaySequence) {
+      calendarList.value = data?.list || [];
+      calendarTotal.value = Number(data?.pagination?.total ?? calendarList.value.length);
+    }
   } finally {
-    calendarLoading.value = false;
+    if (seq === calendarDaySequence) {
+      calendarLoading.value = false;
+    }
   }
 }
 async function reloadAll() {
@@ -2407,31 +2512,43 @@ async function reloadAll() {
     mode.value === 'calendar' ? loadCalendar() : mode.value === 'list' ? load() : Promise.resolve();
   await Promise.all([loadStats(), viewTask]);
 }
+function syncRouteQuery(nextMode = mode.value, nextView = activeView.value) {
+  const nextQuery = {};
+  if (nextMode && nextMode !== 'list') nextQuery.mode = nextMode;
+  if (nextMode === 'list' && nextView && nextView !== 'today-all') nextQuery.view = nextView;
+  if (userStore.isSuperAdmin && query.storeId) nextQuery.storeId = String(query.storeId);
+  router.replace({ query: nextQuery });
+}
 function changeMode(value) {
-  router.replace({ query: value === 'list' ? {} : { mode: value } });
+  syncRouteQuery(value, activeView.value);
   if (value === 'calendar') loadCalendar();
   if (value === 'list') handleSearch();
 }
 function selectView(view) {
   mode.value = 'list';
   activeView.value = view;
+  syncRouteQuery('list', view);
   handleSearch();
 }
 function search() {
   handleSearch();
-  loadStats();
 }
 function resetFilters() {
+  const preservedStoreId = query.storeId;
   handleReset();
-  loadStats();
+  if (userStore.isSuperAdmin && preservedStoreId !== query.storeId) {
+    query.storeId = preservedStoreId;
+  }
 }
 
 function handleStoreChange() {
+  syncRouteQuery(mode.value, activeView.value);
   if (mode.value === 'calendar') {
     loadStats();
     loadCalendar();
   } else if (mode.value === 'list') {
-    search();
+    handleSearch();
+    loadStats();
   } else {
     loadStats();
   }
@@ -2474,7 +2591,17 @@ async function loadPrescriptionOptions(keyword = '') {
     // Keep the default picker focused on today's active prescriptions; keyword search spans all dates.
     if (!normalizedKeyword) params.createdDate = todayText();
     const data = await getPrescriptions(params);
-    if (sequence === prescriptionSearchSequence) prescriptions.value = data?.list || [];
+    if (sequence === prescriptionSearchSequence) {
+      const fetched = data?.list || [];
+      const selectedId = editingId.value ? form.prescriptionId : batchForm.prescriptionId;
+      const selectedItem = selectedId
+        ? prescriptions.value.find((item) => item.id === selectedId)
+        : null;
+      prescriptions.value =
+        selectedItem && !fetched.some((item) => item.id === selectedItem.id)
+          ? [selectedItem, ...fetched]
+          : fetched;
+    }
   } finally {
     if (sequence === prescriptionSearchSequence) prescriptionLoading.value = false;
   }
@@ -2503,7 +2630,7 @@ function openEdit(row) {
     volumeMl: row.volumeMl ?? null,
     usageMethod: row.usageMethod || '',
     scheduleType: row.scheduleType,
-    processDate: row.processDate ? String(row.processDate).slice(0, 10) : '',
+    processDate: row.processDate ? dateText(row.processDate) : '',
     priority: row.priority ?? PRIORITY.NORMAL,
     notifyType: row.notifyType ?? null,
     notifyStatus: Number(row.notifyStatus ?? NOTIFY_STATUS.PENDING),
@@ -2513,9 +2640,7 @@ function openEdit(row) {
     processRemark: row.processRemark || '',
     remark: row.remark || ''
   });
-  if (row.prescription && !prescriptions.value.some((item) => item.id === row.prescription.id)) {
-    prescriptions.value = [row.prescription, ...prescriptions.value];
-  }
+  prescriptions.value = row.prescription ? [row.prescription] : [];
   formVisible.value = true;
 }
 async function savePlan() {
@@ -2545,11 +2670,9 @@ async function savePlan() {
           ...decoctionFields(form),
           processDate: form.scheduleType === SCHEDULE_TYPES.DATE ? form.processDate : null
         };
-    editingId.value
-      ? await updateProcessingPlan(editingId.value, payload)
-      : await createProcessingPlan(payload);
+    await updateProcessingPlan(editingId.value, payload);
     formVisible.value = false;
-    ElMessage.success(editingId.value ? '加工计划已更新' : '加工计划已创建');
+    ElMessage.success('加工计划已更新');
     await reloadAll();
   } finally {
     saving.value = false;
@@ -2650,11 +2773,11 @@ async function completePlan(createPackage) {
   const row = finishingPlan.value;
   if (!row || finishing.value) return;
   finishing.value = true;
-  finishDialogVisible.value = false;
-  await nextTick();
-  let notified = false;
+  const alreadyNotified = Number(row.notifyStatus) === NOTIFY_STATUS.NOTIFIED;
+  let notifyStatus = alreadyNotified ? NOTIFY_STATUS.NOTIFIED : NOTIFY_STATUS.PENDING;
+  let notifyTime = alreadyNotified ? row.notifyTime || new Date().toISOString() : null;
   try {
-    if (row.notifyTypeDictionary?.code !== 'NONE') {
+    if (!alreadyNotified && row.notifyTypeDictionary?.code !== 'NONE') {
       try {
         await ElMessageBox.confirm('是否已通知顾客？', '加工完成', {
           confirmButtonText: '已通知',
@@ -2662,20 +2785,22 @@ async function completePlan(createPackage) {
           distinguishCancelAndClose: true,
           type: 'info'
         });
-        notified = true;
+        notifyStatus = NOTIFY_STATUS.NOTIFIED;
+        notifyTime = new Date().toISOString();
       } catch (action) {
         if (action !== 'cancel') return;
       }
     }
     await transitionProcessingPlan(row.id, PROCESSING_STATUS.FINISHED, {
       createPackage,
-      notifyStatus: notified ? NOTIFY_STATUS.NOTIFIED : NOTIFY_STATUS.PENDING,
-      notifyTime: notified ? new Date().toISOString() : null
+      notifyStatus,
+      notifyTime
     });
+    finishDialogVisible.value = false;
+    finishingPlan.value = null;
     ElMessage.success(
       createPackage ? '加工完成，已生成包裹并进入待领取' : '加工完成，暂未生成包裹'
     );
-    finishingPlan.value = null;
     await reloadAll();
   } finally {
     finishing.value = false;
@@ -2683,6 +2808,7 @@ async function completePlan(createPackage) {
 }
 
 async function generatePackage(row) {
+  if (generatingPackage.value) return;
   try {
     await ElMessageBox.confirm(
       `确认为“${row.prescription?.customerName || '该顾客'}”的${row.processType?.name || '加工计划'}生成待取包裹吗？`,
@@ -2696,9 +2822,14 @@ async function generatePackage(row) {
   } catch {
     return;
   }
-  await generateProcessingPlanPackage(row.id);
-  ElMessage.success('包裹已生成并进入待领取');
-  await reloadAll();
+  generatingPackage.value = true;
+  try {
+    await generateProcessingPlanPackage(row.id);
+    ElMessage.success('包裹已生成并进入待领取');
+    await reloadAll();
+  } finally {
+    generatingPackage.value = false;
+  }
 }
 
 function openPickupPackageDrawer(mode, row = null) {
@@ -2717,7 +2848,13 @@ function printPickupPackageLabel() {
 }
 
 function handleUsageMethodSaved(usageMethod) {
-  if (detailPlan.value) detailPlan.value.usageMethod = usageMethod;
+  if (!detailPlan.value) return;
+  detailPlan.value.usageMethod = usageMethod;
+  const planId = detailPlan.value.id;
+  for (const target of [list.value, calendarList.value]) {
+    const matched = target.find((item) => item.id === planId);
+    if (matched) matched.usageMethod = usageMethod;
+  }
 }
 
 function openPlanPrint(type) {
@@ -2800,7 +2937,7 @@ function openScheduleDialog(row) {
   selectedPlan.value = row;
   Object.assign(delayForm, {
     scheduleType: row.scheduleType || SCHEDULE_TYPES.DATE,
-    processDate: row.processDate ? String(row.processDate).slice(0, 10) : todayText()
+    processDate: row.processDate ? dateText(row.processDate) : todayText()
   });
   delayVisible.value = true;
 }
@@ -2904,10 +3041,15 @@ async function handleAction(name, row) {
     return reloadAll();
   }
   if (name === 'delete') {
-    await ElMessageBox.confirm('删除后历史记录仍会保留，确认继续？', '删除加工计划', {
-      type: 'warning'
-    });
+    try {
+      await ElMessageBox.confirm('删除后历史记录仍会保留，确认继续？', '删除加工计划', {
+        type: 'warning'
+      });
+    } catch {
+      return;
+    }
     await deleteProcessingPlan(row.id);
+    ElMessage.success('删除成功');
     return reloadAll();
   }
   if (name === 'delay') {
@@ -2921,16 +3063,22 @@ async function handleAction(name, row) {
   }
 }
 async function submitDelay() {
+  if (!selectedPlan.value || delaySaving.value) return;
   if (delayForm.scheduleType === SCHEDULE_TYPES.DATE && !delayForm.processDate)
     return ElMessage.warning('请选择计划开工日期');
-  const payload = {
-    scheduleType: delayForm.scheduleType,
-    processDate: delayForm.scheduleType === SCHEDULE_TYPES.DATE ? delayForm.processDate : null
-  };
-  await updateProcessingPlan(selectedPlan.value.id, payload);
-  delayVisible.value = false;
-  ElMessage.success('计划开工 / 延期安排已保存');
-  await reloadAll();
+  delaySaving.value = true;
+  try {
+    const payload = {
+      scheduleType: delayForm.scheduleType,
+      processDate: delayForm.scheduleType === SCHEDULE_TYPES.DATE ? delayForm.processDate : null
+    };
+    await updateProcessingPlan(selectedPlan.value.id, payload);
+    delayVisible.value = false;
+    ElMessage.success('计划开工 / 延期安排已保存');
+    await reloadAll();
+  } finally {
+    delaySaving.value = false;
+  }
 }
 function applyNoticePreset(value) {
   if (value === 'today') noticeDate.value = todayText();
@@ -2938,28 +3086,66 @@ function applyNoticePreset(value) {
   if (value === 'custom') noticeDate.value = '';
 }
 async function submitNotice() {
+  if (!selectedPlan.value || noticeSaving.value) return;
   if (!noticeDate.value) return ElMessage.warning('请选择开始加工日期');
-  await receiveProcessingNotice(selectedPlan.value.id, { processDate: noticeDate.value });
-  noticeVisible.value = false;
-  ElMessage.success('已加入加工日程');
-  await reloadAll();
+  noticeSaving.value = true;
+  try {
+    await receiveProcessingNotice(selectedPlan.value.id, { processDate: noticeDate.value });
+    noticeVisible.value = false;
+    ElMessage.success('已加入加工日程');
+    await reloadAll();
+  } finally {
+    noticeSaving.value = false;
+  }
 }
 
-async function saveManualQueue(row) {
-  await reorderProcessingQueue({ id: row.id, queueOrder: row.queueOrder });
-  await load();
+async function saveManualQueue(row, value) {
+  const order = Math.trunc(Number(value ?? row.queueOrder));
+  if (!Number.isInteger(order) || order <= 0) {
+    ElMessage.warning('加工顺序必须为正整数');
+    await load();
+    return;
+  }
+  try {
+    await reorderProcessingQueue({ id: row.id, queueOrder: order });
+  } finally {
+    await load();
+  }
 }
 async function restoreQueue() {
-  await restoreProcessingQueue({ processDate: todayText(), storeId: currentStoreId() });
-  ElMessage.success('已恢复默认排序');
-  await load();
+  if (restoringQueue.value) return;
+  try {
+    await ElMessageBox.confirm('确认将今日待加工队列恢复为默认排序？', '恢复默认排序', {
+      type: 'warning'
+    });
+  } catch {
+    return;
+  }
+  restoringQueue.value = true;
+  try {
+    await restoreProcessingQueue({ processDate: todayText(), storeId: currentStoreId() });
+    ElMessage.success('已恢复默认排序');
+    await load();
+  } finally {
+    restoringQueue.value = false;
+  }
 }
 function bindDragRows() {
-  if (!canEditQueue.value) return;
-  const rows = document.querySelectorAll('.plan-table .el-table__body-wrapper tbody tr');
+  const container = listTableContainerRef.value;
+  if (!container) return;
+  const rows = container.querySelectorAll('.plan-table .el-table__body-wrapper tbody tr');
+  const today = todayText();
   rows.forEach((element, index) => {
     const plan = list.value[index];
-    if (!plan || String(plan.processDate || '').slice(0, 10) !== todayText()) return;
+    const draggable = canEditQueue.value && Boolean(plan && dateText(plan.processDate) === today);
+    if (!draggable) {
+      element.draggable = false;
+      delete element.dataset.index;
+      element.ondragstart = null;
+      element.ondragover = null;
+      element.ondrop = null;
+      return;
+    }
     element.draggable = true;
     element.dataset.index = String(index);
     element.ondragstart = (event) => event.dataTransfer.setData('text/plain', String(index));
@@ -2970,16 +3156,20 @@ function bindDragRows() {
       const to = Number(element.dataset.index);
       if (from === to || !Number.isInteger(from)) return;
       const source = list.value[from];
-      if (!source || String(source.processDate || '').slice(0, 10) !== todayText()) return;
+      if (!source || dateText(source.processDate) !== today) return;
       const rowsCopy = [...list.value];
       const [moved] = rowsCopy.splice(from, 1);
       rowsCopy.splice(to, 0, moved);
       list.value = rowsCopy;
       const todayIds = rowsCopy
-        .filter((item) => String(item.processDate || '').slice(0, 10) === todayText())
+        .filter((item) => dateText(item.processDate) === today)
         .map((item) => item.id);
-      await reorderProcessingQueue({ ids: todayIds, startOrder: 1 });
-      await load();
+      const startOrder = (pagination.page - 1) * pagination.pageSize + 1;
+      try {
+        await reorderProcessingQueue({ ids: todayIds, startOrder });
+      } finally {
+        await load();
+      }
     };
   });
 }
@@ -3010,8 +3200,13 @@ onMounted(async () => {
   if (mappedNotifyTypes.length) {
     notifyTypes.value = mappedNotifyTypes;
     const noneId = mappedNotifyTypes.find((item) => item.code === 'NONE')?.value ?? null;
+    defaultNotifyTypeId.value = noneId;
     if (form.notifyType === null) form.notifyType = noneId;
     if (quickEditForm.notifyType === null) quickEditForm.notifyType = noneId;
+    if (batchForm.notifyType === null) batchForm.notifyType = noneId;
+    batchForm.plans.forEach((plan) => {
+      if (plan.notifyType === null) plan.notifyType = noneId;
+    });
   }
   await loadPrescriptionOptions();
   await reloadAll();
