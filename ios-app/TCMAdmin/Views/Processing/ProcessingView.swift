@@ -15,6 +15,13 @@ public struct ProcessingView: View {
     @State private var stats: ProcessingStatsModel? = nil
     
     @State private var isLoading = false
+    @State private var isLoadingMore = false
+    @State private var isQuickScanning = false
+    @State private var actionBusy = false
+    @State private var currentPage = 1
+    @State private var hasMorePlans = false
+    @State private var hasMorePackages = false
+    private let pageSize = 20
     @State private var errorMessage: String? = nil
     @State private var currentTaskID: UUID = UUID()
     @State private var loadTask: Task<Void, Never>? = nil
@@ -35,6 +42,8 @@ public struct ProcessingView: View {
     @State private var isCreatingPlan = false
     @State private var planToEdit: ProcessingPlanItem? = nil
     @State private var planForPackage: ProcessingPlanItem? = nil
+    @State private var planPendingCancel: ProcessingPlanItem? = nil
+    @State private var planPendingNotice: ProcessingPlanItem? = nil
     @State private var showQuickScanAlert = false
     @State private var quickScanErrorMessage: String? = nil
     @State private var quickScanNeedPhotoPlanId: Int? = nil
@@ -46,7 +55,7 @@ public struct ProcessingView: View {
     // 动态统计面板数据 (加工计划模式)
     var statItems: [(String, String, String)] {
         [
-            ("今日全部", "today-all", "\((stats?.waitingCount ?? 0) + (stats?.processingCount ?? 0))"),
+            ("今日全部", "today-all", "\((stats?.waitingCount ?? 0) + (stats?.processingCount ?? 0) + (stats?.todayFinished ?? 0))"),
             ("今日待加工", "today-waiting", "\(stats?.waitingCount ?? 0)"),
             ("逾期未开工", "overdue", "\(stats?.overdueCount ?? 0)"),
             ("加工中", "processing", "\(stats?.processingCount ?? 0)"),
@@ -231,24 +240,24 @@ public struct ProcessingView: View {
                     HStack(spacing: 10) {
                         statPickupCard(
                             label: "待领取",
-                            value: "\(stats?.pickupWaitingCount ?? 0)",
+                            value: "\(stats?.pendingCount ?? stats?.pickupWaitingCount ?? 0)",
                             isSelected: pickupStatus == 0,
                             color: .appPrimary,
                             softColor: .appPrimarySoft
                         ) {
                             pickupStatus = 0
-                            startLoadData()
+                            startLoadData(resetPage: true)
                         }
                         
                         statPickupCard(
                             label: "已领取",
-                            value: "",
+                            value: "\(stats?.pickedCount ?? stats?.pickupReceivedCount ?? 0)",
                             isSelected: pickupStatus == 1,
                             color: .success,
                             softColor: .successSoft
                         ) {
                             pickupStatus = 1
-                            startLoadData()
+                            startLoadData(resetPage: true)
                         }
                     }
                 }
@@ -277,22 +286,30 @@ public struct ProcessingView: View {
         }
         .refreshable {
             ApiClient.shared.invalidateCache(prefixes: ["/admin/processing-plans", "/admin/packages", "/admin/stats"])
-            await loadData()
+            await loadData(page: 1)
         }
-        .onChange(of: activeView) { _, _ in NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil) }
-        .onChange(of: mode) { _, _ in NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil) }
-        .onChange(of: session.selectedStoreId) { _, _ in
+        .onChange(of: activeView) { _, _ in
             NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil)
-            startLoadData()
+        }
+        .onChange(of: mode) { _, _ in
+            splitSelectedPlanId = nil
+            splitSelectedPackageId = nil
+            NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil)
+        }
+        .onChange(of: session.selectedStoreId) { _, _ in
+            splitSelectedPlanId = nil
+            splitSelectedPackageId = nil
+            NotificationCenter.default.post(name: NSNotification.Name("ScrollToTop"), object: nil)
+            startLoadData(resetPage: true)
         }
         .background(Color.pageBackground.ignoresSafeArea(.all))
         .scrollDismissesKeyboard(.interactively)
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ListNeedsRefresh_Processing"))) { _ in
             ApiClient.shared.invalidateCache(prefixes: ["/admin/processing-plans", "/admin/packages", "/admin/stats"])
-            startLoadData()
+            startLoadData(resetPage: false)
         }
         .task {
-            await loadData()
+            await loadData(page: 1)
         }
         .onDisappear {
             loadTask?.cancel()
@@ -321,6 +338,56 @@ public struct ProcessingView: View {
             }
         } message: {
             Text(quickScanErrorMessage ?? "")
+        }
+        .confirmationDialog(
+            "确认取消加工计划",
+            isPresented: Binding(
+                get: { planPendingCancel != nil },
+                set: { if !$0 { planPendingCancel = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let plan = planPendingCancel {
+                Button("确认取消计划", role: .destructive) {
+                    planPendingCancel = nil
+                    runProcessingAction("取消计划") {
+                        try await ApiClient.shared.cancelPlan(id: plan.id)
+                    }
+                }
+            }
+            Button("返回", role: .cancel) { planPendingCancel = nil }
+        } message: {
+            if let plan = planPendingCancel {
+                Text("确认取消 \(plan.patientName ?? "-") 的\(plan.method ?? "加工")计划（\(plan.planCode)）吗？")
+            }
+        }
+        .confirmationDialog(
+            "顾客通知安排",
+            isPresented: Binding(
+                get: { planPendingNotice != nil },
+                set: { if !$0 { planPendingNotice = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let plan = planPendingNotice {
+                Button("安排今天加工") {
+                    planPendingNotice = nil
+                    runProcessingAction("安排今天加工") {
+                        try await ApiClient.shared.receiveProcessingNotice(id: plan.id, daysFromToday: 0)
+                    }
+                }
+                Button("安排明天加工") {
+                    planPendingNotice = nil
+                    runProcessingAction("安排明天加工") {
+                        try await ApiClient.shared.receiveProcessingNotice(id: plan.id, daysFromToday: 1)
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { planPendingNotice = nil }
+        } message: {
+            if let plan = planPendingNotice {
+                Text("为 \(plan.patientName ?? "-")（\(plan.planCode)）选择通知后的加工日期")
+            }
         }
     }
     
@@ -352,6 +419,7 @@ public struct ProcessingView: View {
                     ForEach(plans) { plan in
                         ProcessingPlanCard(
                             plan: plan,
+                            actionBusy: actionBusy || isQuickScanning,
                             onRxClick: {
                                 let rxId = plan.prescriptionId ?? plan.prescription?.id ?? 0
                                 if rxId > 0 {
@@ -360,12 +428,15 @@ public struct ProcessingView: View {
                             },
                             onStartClick: {
                                 runProcessingAction("开工") {
-                                    _ = try await ApiClient.shared.transitionPlan(id: plan.id, status: 1)
+                                    try await ApiClient.shared.transitionPlan(id: plan.id, status: 1)
                                 }
+                            },
+                            onReceiveNoticeClick: {
+                                planPendingNotice = plan
                             },
                             onDelayClick: {
                                 runProcessingAction("延期") {
-                                    _ = try await ApiClient.shared.delayPlan(id: plan.id, days: 1)
+                                    try await ApiClient.shared.delayPlan(id: plan.id, days: 1)
                                 }
                             },
                             onScanClick: {
@@ -390,9 +461,7 @@ public struct ProcessingView: View {
                                 planToEdit = plan
                             },
                             onCancelClick: {
-                                runProcessingAction("取消计划") {
-                                    _ = try await ApiClient.shared.cancelPlan(id: plan.id)
-                                }
+                                planPendingCancel = plan
                             },
                             onTap: {
                                 if sizeClass == .regular {
@@ -404,6 +473,22 @@ public struct ProcessingView: View {
                                 }
                             }
                         )
+                    }
+                    if hasMorePlans {
+                        Button(action: { loadMoreData() }) {
+                            HStack(spacing: 6) {
+                                if isLoadingMore { ProgressView().scaleEffect(0.85) }
+                                Text(isLoadingMore ? "加载中..." : "加载更多")
+                                    .scaledFont(13, weight: .medium)
+                                    .foregroundStyle(Color.appPrimary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.surface)
+                            .clipShape(.rect(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
+                        }
+                        .disabled(isLoadingMore)
                     }
                 }
                 .padding(16)
@@ -459,6 +544,22 @@ public struct ProcessingView: View {
                             }
                         )
                     }
+                    if hasMorePackages {
+                        Button(action: { loadMoreData() }) {
+                            HStack(spacing: 6) {
+                                if isLoadingMore { ProgressView().scaleEffect(0.85) }
+                                Text(isLoadingMore ? "加载中..." : "加载更多")
+                                    .scaledFont(13, weight: .medium)
+                                    .foregroundStyle(Color.appPrimary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.surface)
+                            .clipShape(.rect(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
+                        }
+                        .disabled(isLoadingMore)
+                    }
                 }
                 .padding(16)
             
@@ -497,15 +598,29 @@ public struct ProcessingView: View {
     }
     
     // MARK: - 数据请求
-    private func startLoadData() {
+    private func startLoadData(resetPage: Bool = true) {
+        if resetPage {
+            currentPage = 1
+        }
         loadTask?.cancel()
-        loadTask = Task { await loadData() }
+        loadTask = Task { await loadData(page: 1) }
+    }
+
+    private func loadMoreData() {
+        guard !isLoading, !isLoadingMore else { return }
+        let nextPage = currentPage + 1
+        loadTask?.cancel()
+        loadTask = Task { await loadData(page: nextPage) }
     }
 
     private func runProcessingAction(_ title: String, operation: @escaping () async throws -> Void) {
+        guard !actionBusy else { return }
+        actionBusy = true
         Task {
+            defer { actionBusy = false }
             do {
                 try await operation()
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/processing-plans", "/admin/packages", "/admin/stats"])
             } catch is CancellationError {
                 return
             } catch {
@@ -513,18 +628,24 @@ public struct ProcessingView: View {
                 quickScanErrorMessage = "\(title)失败：\(error.localizedDescription)"
                 showQuickScanAlert = true
             }
-            await loadData()
+            await loadData(page: 1)
         }
     }
 
-    private func loadData() async {
+    private func loadData(page: Int = 1) async {
         let taskID = UUID()
         currentTaskID = taskID
-        isLoading = true
-        errorMessage = nil
+        let isAppend = page > 1
+        if isAppend {
+            isLoadingMore = true
+        } else {
+            isLoading = true
+            errorMessage = nil
+        }
         defer {
             if currentTaskID == taskID {
                 isLoading = false
+                isLoadingMore = false
             }
         }
         
@@ -532,27 +653,51 @@ public struct ProcessingView: View {
             async let fetchedStats = ApiClient.shared.fetchProcessingStats(storeId: session.selectedStoreId)
             
             if mode == "plans" {
-                async let fetchedPlans = ApiClient.shared.fetchProcessingPlans(view: activeView, keyword: searchText, storeId: session.selectedStoreId)
+                async let fetchedPlans = ApiClient.shared.fetchProcessingPlans(
+                    view: activeView,
+                    keyword: searchText,
+                    storeId: session.selectedStoreId,
+                    page: page,
+                    pageSize: pageSize
+                )
                 let (plansRes, statsRes) = try await (fetchedPlans, fetchedStats)
-                guard !Task.isCancelled else { return }
-                self.plans = plansRes
+                guard currentTaskID == taskID, !Task.isCancelled else { return }
+                if isAppend {
+                    let existingIds = Set(self.plans.map(\.id))
+                    self.plans.append(contentsOf: plansRes.filter { !existingIds.contains($0.id) })
+                } else {
+                    self.plans = plansRes
+                }
+                self.currentPage = page
+                self.hasMorePlans = plansRes.count >= pageSize
                 self.stats = statsRes
             } else {
                 async let fetchedPkgs = ApiClient.shared.fetchPackages(
                     status: pickupStatus,
                     keyword: searchText,
                     storeId: session.selectedStoreId,
-                    sortBy: "createdAt"
+                    sortBy: "createdAt",
+                    page: page,
+                    pageSize: pageSize
                 )
                 let (pkgsRes, statsRes) = try await (fetchedPkgs, fetchedStats)
-                guard !Task.isCancelled else { return }
-                self.pickupPackages = pkgsRes
+                guard currentTaskID == taskID, !Task.isCancelled else { return }
+                if isAppend {
+                    let existingIds = Set(self.pickupPackages.map(\.id))
+                    self.pickupPackages.append(contentsOf: pkgsRes.filter { !existingIds.contains($0.id) })
+                } else {
+                    self.pickupPackages = pkgsRes
+                }
+                self.currentPage = page
+                self.hasMorePackages = pkgsRes.count >= pageSize
                 self.stats = statsRes
             }
         } catch is CancellationError {
             return
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            return
         } catch {
-            guard !Task.isCancelled else { return }
+            guard currentTaskID == taskID, !Task.isCancelled else { return }
             let desc = error.localizedDescription
             if !desc.lowercased().contains("cancel") && !desc.isEmpty {
                 self.errorMessage = desc
@@ -582,18 +727,23 @@ public struct ProcessingView: View {
     }
 
     private func executeAutoQuickScan(plan: ProcessingPlanItem, scanned: String) {
+        guard !isQuickScanning else { return }
+        let codeUpper = plan.processType?.code?.uppercased() ?? ""
         let processTypeName = plan.method ?? "代煎"
-        let isDecoction = processTypeName.contains("煎")
+        let supportsEquipment = codeUpper == "DECOCTION" ||
+            codeUpper == "PASTE" ||
+            processTypeName.contains("煎") ||
+            processTypeName.contains("膏")
         
-        if !isDecoction {
-            self.quickScanErrorMessage = "该加工计划为非代煎工艺，无需扫码关联煎煮设备。"
+        if !supportsEquipment {
+            self.quickScanErrorMessage = "该加工计划为非代煎/膏方工艺，无需扫码关联煎煮设备。"
             self.showQuickScanAlert = true
             return
         }
         
-        isLoading = true
+        isQuickScanning = true
         Task {
-            defer { isLoading = false }
+            defer { isQuickScanning = false }
             do {
                 let workflow = try await ApiClient.shared.fetchProcessingWorkflow(id: plan.id)
                 let photoCount = workflow.photos?.count ?? 0
@@ -610,21 +760,21 @@ public struct ProcessingView: View {
                 let activeSoakings = usages.filter { $0.stage == 3 && $0.status == 1 }
                 let activeDecoctions = usages.filter { $0.stage == 4 && $0.status == 1 }
                 
-                let allSoakings = usages.filter { $0.stage == 3 }
-                let nextSoakPortion = allSoakings.isEmpty ? 1 : ((allSoakings.map { $0.portionNo ?? 1 }.max() ?? 0) + 1)
+                let validSoakings = usages.filter { $0.stage == 3 && $0.status != 3 }
+                let nextSoakPortion = validSoakings.isEmpty ? 1 : ((validSoakings.map { $0.portionNo ?? 1 }.max() ?? 0) + 1)
                 
                 var successMsg: String? = nil
                 var lastError: String = ""
                 
-                for decoction in activeDecoctions {
-                    do {
-                        try await ApiClient.shared.startPackaging(planId: plan.id, usageId: decoction.id, equipmentCode: scanned)
-                        successMsg = "已成功扫码记录：第 \(decoction.portionNo ?? 1) 组包装机开始打包"
-                        break
-                    } catch { lastError = error.localizedDescription }
-                }
-                
-                if successMsg == nil {
+                if !activeDecoctions.isEmpty {
+                    for decoction in activeDecoctions {
+                        do {
+                            try await ApiClient.shared.startPackaging(planId: plan.id, usageId: decoction.id, equipmentCode: scanned)
+                            successMsg = "已成功扫码记录：第 \(decoction.portionNo ?? 1) 组包装机开始打包"
+                            break
+                        } catch { lastError = error.localizedDescription }
+                    }
+                } else if !activeSoakings.isEmpty {
                     for soaking in activeSoakings {
                         do {
                             try await ApiClient.shared.startEquipmentUsage(planId: plan.id, stage: 4, portionNo: soaking.portionNo ?? 1, equipmentCode: scanned)
@@ -632,9 +782,7 @@ public struct ProcessingView: View {
                             break
                         } catch { lastError = error.localizedDescription }
                     }
-                }
-                
-                if successMsg == nil {
+                } else {
                     do {
                         try await ApiClient.shared.startEquipmentUsage(planId: plan.id, stage: 3, portionNo: nextSoakPortion, equipmentCode: scanned)
                         successMsg = "已成功扫码记录：第 \(nextSoakPortion) 组浸泡桶"
@@ -642,14 +790,18 @@ public struct ProcessingView: View {
                 }
                 
                 if let msg = successMsg {
+                    ApiClient.shared.invalidateCache(prefixes: ["/admin/processing-plans", "/admin/packages", "/admin/stats"])
                     self.quickScanErrorMessage = msg
                     self.showQuickScanAlert = true
-                    startLoadData()
+                    startLoadData(resetPage: false)
                 } else {
                     self.quickScanErrorMessage = lastError.isEmpty ? "扫码设备分配失败" : lastError
                     self.showQuickScanAlert = true
                 }
-            } catch { self.quickScanErrorMessage = "获取工序状态失败: \(error.localizedDescription)"; self.showQuickScanAlert = true }
+            } catch {
+                self.quickScanErrorMessage = "获取工序状态失败: \(error.localizedDescription)"
+                self.showQuickScanAlert = true
+            }
         }
     }
 
@@ -736,8 +888,10 @@ struct GeneratePackageDialog: View {
 // MARK: - 加工计划卡片组件 (对标 Android ProcessingPlanCard)
 struct ProcessingPlanCard: View {
     let plan: ProcessingPlanItem
+    let actionBusy: Bool
     let onRxClick: () -> Void
     let onStartClick: () -> Void
+    let onReceiveNoticeClick: () -> Void
     let onDelayClick: () -> Void
     let onScanClick: () -> Void
     let onWorkflowClick: () -> Void
@@ -751,7 +905,20 @@ struct ProcessingPlanCard: View {
     }
     
     private var pickupMethodText: String {
-        plan.pickupMethod == 1 ? "自提" : (plan.pickupMethod == 2 ? "快递" : "未指定")
+        switch plan.pickupMethod {
+        case 0: return "自提"
+        case 1: return "跑腿"
+        case 2: return "快递"
+        default: return "未指定"
+        }
+    }
+
+    private var canCancel: Bool {
+        if plan.status == 0 { return true }
+        if plan.status == 1 {
+            return (plan.currentStage ?? 1) <= 1 && (plan.dispensingCompletedAt ?? "").isEmpty
+        }
+        return false
     }
     
     var body: some View {
@@ -831,16 +998,30 @@ struct ProcessingPlanCard: View {
                         }
                     }
                     
-                    // 2. 待加工操作: 开始加工 / 延期明天
+                    // 2. 待加工操作: 开始加工 / 收到通知 / 延期明天
                     if plan.status == 0 {
-                        Button(action: onStartClick) {
-                            Text("开始加工")
-                                .scaledFont(12, weight: .bold)
-                                .foregroundStyle(Color.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.appPrimary)
-                                .clipShape(.rect(cornerRadius: 6))
+                        if plan.scheduleType == 2 {
+                            Button(action: onReceiveNoticeClick) {
+                                Text("收到通知")
+                                    .scaledFont(12, weight: .bold)
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.appPrimary)
+                                    .clipShape(.rect(cornerRadius: 6))
+                            }
+                            .disabled(actionBusy)
+                        } else {
+                            Button(action: onStartClick) {
+                                Text("开始加工")
+                                    .scaledFont(12, weight: .bold)
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.appPrimary)
+                                    .clipShape(.rect(cornerRadius: 6))
+                            }
+                            .disabled(actionBusy)
                         }
                         
                         Button(action: onDelayClick) {
@@ -851,6 +1032,7 @@ struct ProcessingPlanCard: View {
                                 .padding(.vertical, 5)
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.appPrimary, lineWidth: 1))
                         }
+                        .disabled(actionBusy)
                     }
                     
                     // 3. 加工中操作: 快捷扫码 / 工序流转
@@ -879,7 +1061,7 @@ struct ProcessingPlanCard: View {
                     }
                     
                     // 4. 加工完成待生成包裹
-                    if plan.status == 2 && plan.package?.code == nil {
+                    if plan.status == 2 && plan.package == nil {
                         Button(action: onGeneratePackageClick) {
                             Text("生成包裹")
                                 .scaledFont(12, weight: .bold)
@@ -889,9 +1071,10 @@ struct ProcessingPlanCard: View {
                                 .background(Color.success)
                                 .clipShape(.rect(cornerRadius: 6))
                         }
+                        .disabled(actionBusy)
                     }
                     
-                    // 5. 编辑 / 取消 (状态 0 或 1)
+                    // 5. 编辑 / 取消 (状态 0 或未完成调配的状态 1)
                     if plan.status == 0 || plan.status == 1 {
                         Button(action: onEditClick) {
                             Text("编辑")
@@ -903,14 +1086,18 @@ struct ProcessingPlanCard: View {
                                 .clipShape(.rect(cornerRadius: 6))
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.cardBorder, lineWidth: 1))
                         }
+                        .disabled(actionBusy)
                         
-                        Button(action: onCancelClick) {
-                            Text("取消")
-                                .scaledFont(12)
-                                .foregroundStyle(Color.danger)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.danger, lineWidth: 1))
+                        if canCancel {
+                            Button(action: onCancelClick) {
+                                Text("取消")
+                                    .scaledFont(12)
+                                    .foregroundStyle(Color.danger)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.danger, lineWidth: 1))
+                            }
+                            .disabled(actionBusy)
                         }
                     }
                 }
