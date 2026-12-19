@@ -351,6 +351,13 @@ test("started plans can only be cancelled before dispensing is completed", async
   );
 });
 
+const SHANGHAI_DATE_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 test("receiving notice assigns the plan to the scheduled day's queue", async () => {
   const { prisma, state } = processingFixture();
   Object.assign(state.plan, {
@@ -366,9 +373,7 @@ test("receiving notice assigns the plan to the scheduled day's queue", async () 
 
   assert.equal(updated.scheduleType, 1);
   assert.equal(updated.queueOrder, 1);
-  assert.equal(updated.processDate.getFullYear(), 2026);
-  assert.equal(updated.processDate.getMonth(), 6);
-  assert.equal(updated.processDate.getDate(), 16);
+  assert.equal(SHANGHAI_DATE_FORMATTER.format(updated.processDate), "2026-07-16");
 });
 
 function decoctionPlanFixture() {
@@ -476,7 +481,7 @@ test("waiting plans allow schedule-only quick updates", async () => {
   });
 
   assert.equal(scheduled.scheduleType, 1);
-  assert.equal(scheduled.processDate.getDate(), 22);
+  assert.equal(SHANGHAI_DATE_FORMATTER.format(scheduled.processDate), "2026-07-22");
   assert.equal(scheduled.queueOrder, 5);
   assert.equal(plan.bagCount, null);
   assert.equal(plan.volumeMl, null);

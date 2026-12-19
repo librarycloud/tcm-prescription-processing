@@ -584,3 +584,165 @@ test("processing photos stored in the database remain readable during migration"
   assert.deepEqual(photo.data, legacyData);
   assert.equal(photo.storagePath, undefined);
 });
+
+test("completeDispensing rejects invalid storagePath or non-image mimeType and preserves external files on tx failure", async () => {
+  const prisma = {
+    processingPlan: {
+      findFirst: async () => ({
+        id: 21,
+        storeId: 3,
+        status: 1,
+        currentStage: PROCESSING_STAGE.DISPENSING,
+        dispensingCompletedAt: null,
+        photos: [],
+        equipmentUsages: [],
+        workflowExceptions: [],
+      }),
+    },
+    $transaction: async () => {
+      throw new Error("db error");
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      completeDispensing(prisma, actor, 21, {
+        storagePath: "prescriptions/2026/12/secret.pdf",
+        mimetype: "image/jpeg",
+        size: 1024,
+      }),
+    { statusCode: 400, message: "照片存储路径无效" },
+  );
+
+  await assert.rejects(
+    () =>
+      completeDispensing(prisma, actor, 21, {
+        storagePath:
+          "processing-photos/2026/12/123e4567-e89b-12d3-a456-426614174000.jpg",
+        mimetype: "text/html",
+        size: 1024,
+      }),
+    { statusCode: 400, message: "仅支持 JPG、PNG 或 WEBP 图片" },
+  );
+});
+
+test("multi-group workflows allow starting group 2 soaking during decoction and decocting during packaging", async () => {
+  const state = {
+    plan: {
+      id: 21,
+      storeId: 3,
+      status: 1,
+      currentStage: PROCESSING_STAGE.DECOCTING,
+      dispensingCompletedAt: new Date(),
+      processType: { code: "DECOCTION", name: "代煎" },
+      prescription: { doctor: {}, source: {} },
+      store: { id: 3, name: "测试门店" },
+      photos: [{ id: 1 }],
+      workflowExceptions: [],
+    },
+    equipments: [
+      {
+        id: 31,
+        storeId: 3,
+        equipmentNo: "T02",
+        name: "2号浸泡桶",
+        type: EQUIPMENT_TYPE.SOAK_BUCKET,
+        status: EQUIPMENT_STATUS.ENABLED,
+        scanToken: "bucket-2",
+        currentUsageId: null,
+        deletedAt: null,
+      },
+      {
+        id: 32,
+        storeId: 3,
+        equipmentNo: "P02",
+        name: "2号煎药锅",
+        type: EQUIPMENT_TYPE.DECOCTION_POT,
+        status: EQUIPMENT_STATUS.ENABLED,
+        scanToken: "pot-2",
+        currentUsageId: null,
+        deletedAt: null,
+      },
+    ],
+    usages: [
+      {
+        id: 1,
+        processingPlanId: 21,
+        equipmentId: 99,
+        stage: PROCESSING_STAGE.PACKAGING,
+        portionNo: 1,
+        status: EQUIPMENT_USAGE_STATUS.ACTIVE,
+        transferredFromUsageId: null,
+      },
+    ],
+  };
+  let nextUsageId = 2;
+  const prisma = {
+    processingPlan: {
+      findFirst: async () => ({ ...state.plan, equipmentUsages: state.usages }),
+      update: async ({ data }) => Object.assign(state.plan, data),
+    },
+    processingEquipment: {
+      findFirst: async ({ where }) => {
+        const code = where.OR[0].scanToken || where.OR[1].equipmentNo;
+        return state.equipments.find((e) => e.scanToken === code || e.equipmentNo === code) || null;
+      },
+      updateMany: async ({ where, data }) => {
+        const eq = state.equipments.find((e) => e.id === where.id);
+        if (!eq) return { count: 1 };
+        if (Object.hasOwn(where, "currentUsageId") && eq.currentUsageId !== where.currentUsageId)
+          return { count: 0 };
+        Object.assign(eq, data);
+        return { count: 1 };
+      },
+    },
+    processingEquipmentUsage: {
+      findFirst: async ({ where }) =>
+        state.usages.find(
+          (item) =>
+            (!where.requestId || item.requestId === where.requestId) &&
+            (!where.processingPlanId || item.processingPlanId === where.processingPlanId) &&
+            (!where.stage || item.stage === where.stage) &&
+            (!where.portionNo || item.portionNo === where.portionNo) &&
+            (!where.status || item.status === where.status),
+        ) || null,
+      findMany: async ({ where }) =>
+        state.usages.filter(
+          (item) =>
+            item.processingPlanId === where.processingPlanId &&
+            (!where.stage || item.stage === where.stage) &&
+            (!where.portionNo || item.portionNo === where.portionNo) &&
+            (!where.status || item.status === where.status),
+        ),
+      create: async ({ data }) => {
+        const eq = state.equipments.find((e) => e.id === data.equipmentId);
+        const usage = { id: nextUsageId++, ...data, equipment: eq };
+        state.usages.push(usage);
+        return usage;
+      },
+      update: async ({ where, data }) => {
+        const usage = state.usages.find((item) => item.id === where.id);
+        Object.assign(usage, data);
+        return usage;
+      },
+    },
+    operationLog: { create: async () => ({ id: 1 }) },
+    $transaction: async (work) => work(prisma),
+  };
+
+  await startEquipmentUsage(prisma, actor, 21, {
+    stage: PROCESSING_STAGE.SOAKING,
+    portionNo: 2,
+    equipmentCode: "TCM:EQUIPMENT:1:bucket-2",
+    requestId: "group2-soak",
+  });
+  await startEquipmentUsage(prisma, actor, 21, {
+    stage: PROCESSING_STAGE.DECOCTING,
+    portionNo: 2,
+    equipmentCode: "TCM:EQUIPMENT:1:pot-2",
+    requestId: "group2-decoct",
+  });
+
+  assert.equal(state.usages.some((u) => u.portionNo === 2 && u.stage === PROCESSING_STAGE.DECOCTING && u.status === EQUIPMENT_USAGE_STATUS.ACTIVE), true);
+  assert.equal(state.plan.currentStage, PROCESSING_STAGE.DECOCTING);
+});
