@@ -92,7 +92,7 @@ Page({
     try {
       const data = await getE6PharmacyProducts({
         keyword: this.data.productCode,
-        storeId: this.data.storeId || undefined,
+        ...(this.data.storeId ? { storeId: this.data.storeId } : {}),
         page: 1,
         pageSize: 50,
         forceRefresh

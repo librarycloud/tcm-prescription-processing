@@ -39,6 +39,15 @@ export function getDeviceInfo() {
 }
 
 /**
+ * 获取适合在登录请求体中上报的设备名称（包含中文后缀，避免放在 HTTP Header 中触发非 ASCII 校验失败）
+ */
+export function getDeviceLabel() {
+  const dev = getDeviceInfo();
+  const label = [dev.brand, dev.model].filter(Boolean).join(' ').trim();
+  return label ? `${label} (微信小程序)` : '微信小程序';
+}
+
+/**
  * 获取窗口及屏幕渲染信息（pixelRatio, screenWidth, safeArea 等）
  */
 export function getWindowInfo() {

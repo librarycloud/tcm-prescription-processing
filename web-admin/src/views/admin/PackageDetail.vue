@@ -54,7 +54,7 @@
       <QRCodeCard :content="detail.pickupQrContent || detail.pickupCode" :show-content="false" />
     </div>
 
-    <PrintDialog v-model="printVisible" :package-info="detail" />
+    <PrintDialog v-model="printVisible" :package-info="detail" @printed="handlePrinted" />
     <NotificationDialog
       v-model="notificationDialogVisible"
       :package-info="detail"
@@ -121,6 +121,11 @@ const fields = computed(() => {
     { label: '通知状态', notification: true },
     { label: '状态', value: statusText(item.status) },
     { label: '取货方式', value: pickupMethodText(item.pickupMethod) },
+    ...(Number(item.pickupMethod) !== 2 && item.expressTrackingNo
+      ? [{ label: '快递单号', value: item.expressTrackingNo }]
+      : []),
+    ...(item.pickupProxyName ? [{ label: '代领人', value: item.pickupProxyName }] : []),
+    ...(item.pickupProxyPhone ? [{ label: '代领人电话', value: item.pickupProxyPhone }] : []),
     { label: '录入时间', value: formatDate(item.createdAt) },
     { label: '取货时间', value: formatDate(item.pickedAt) },
     { label: '录入人', value: accountName(item.creator) },
@@ -154,6 +159,12 @@ function openVerify() {
 
 function openPrint() {
   printVisible.value = true;
+}
+
+function handlePrinted(updated) {
+  if (detail.value && updated && typeof updated.printCount === 'number') {
+    detail.value = { ...detail.value, printCount: updated.printCount };
+  }
 }
 
 defineExpose({ openPrint });

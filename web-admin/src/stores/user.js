@@ -6,6 +6,7 @@ import {
   getHomePath,
   isManager as checkIsManager,
   isStoreAdmin as checkIsStoreAdmin,
+  isStoreStaff as checkIsStoreStaff,
   isSuperAdmin as checkIsSuperAdmin
 } from '@/utils/permission';
 import { clearAppStorage, getStorage, setStorage } from '@/utils/storage';
@@ -21,6 +22,7 @@ export const useUserStore = defineStore('user', () => {
   const isManager = computed(() => checkIsManager(user.value));
   const isSuperAdmin = computed(() => checkIsSuperAdmin(user.value));
   const isStoreAdmin = computed(() => checkIsStoreAdmin(user.value));
+  const isStoreStaff = computed(() => checkIsStoreStaff(user.value));
   const homePath = computed(() => getHomePath(user.value));
 
   function persist(authData, persistent = true) {
@@ -73,6 +75,7 @@ export const useUserStore = defineStore('user', () => {
     isManager,
     isSuperAdmin,
     isStoreAdmin,
+    isStoreStaff,
     homePath,
     login,
     refreshProfile,

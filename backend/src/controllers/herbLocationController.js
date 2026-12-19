@@ -8,6 +8,7 @@ import {
   listHerbLocations,
   listHerbLocationStores,
   removeHerbLocationAssignment,
+  swapHerbLocations,
   updateHerb,
   updateHerbLocationAssignment,
   updateHerbLocationLayout,
@@ -112,10 +113,10 @@ export async function importHerbLocationMovesController(request, reply) {
 }
 
 export async function swapHerbLocationsController(req, reply) {
-  const result = await herbLocationService.swapHerbLocations(
+  const result = await swapHerbLocations(
     req.server.prisma,
     req.user,
-    req.body
+    req.body || {}
   );
-  reply.send(result);
+  ok(reply, result, "位置已交换");
 }

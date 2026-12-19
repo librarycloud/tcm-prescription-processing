@@ -140,12 +140,17 @@ function buildWhere(query, actor) {
 
   if (query.keyword) {
     const keyword = String(query.keyword).trim();
-    where.OR = [
+    const compactDigits = keyword.replace(/-/g, "");
+    const orFilters = [
       { pickupCode: { contains: keyword } },
       { receiverPhone: { contains: keyword } },
       { receiverName: { contains: keyword } },
       { itemName: { contains: keyword } },
     ];
+    if (keyword.includes("-") && /^\d{1,6}$/.test(compactDigits)) {
+      orFilters.push({ pickupCode: { contains: compactDigits } });
+    }
+    where.OR = orFilters;
   }
 
   return where;
@@ -518,7 +523,13 @@ export async function deletePackage(prisma, actor, id) {
 }
 
 export async function verifyPackage(prisma, actor, payload) {
-  const additionalIds = Array.isArray(payload.additionalPackageIds) ? payload.additionalPackageIds.map(Number) : [];
+  const rawAdditionalIds = Array.isArray(payload.additionalPackageIds)
+    ? payload.additionalPackageIds
+    : [];
+  const parsedAdditionalIds = rawAdditionalIds.map((id) => Number(id));
+  if (parsedAdditionalIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+    throw new AppError("关联包裹参数不正确", 400);
+  }
   const qrContent = String(payload.pickupQrContent || "").trim();
   const signedQr = qrContent ? parsePickupQrContent(qrContent) : null;
   if (qrContent && !signedQr) throw new AppError("二维码无效或已被篡改", 400);
@@ -530,6 +541,16 @@ export async function verifyPackage(prisma, actor, payload) {
     throw new AppError("核销快递包裹时请填写快递单号", 400);
   if (expressTrackingNo.length > 100)
     throw new AppError("快递单号不能超过 100 个字符", 400);
+  const pickupProxyName = [0, 1].includes(pickupMethod)
+    ? String(payload.pickupProxyName || "").trim()
+    : "";
+  const pickupProxyPhone = [0, 1].includes(pickupMethod)
+    ? String(payload.pickupProxyPhone || "").trim()
+    : "";
+  if (pickupProxyName.length > 64)
+    throw new AppError("代领人姓名不能超过 64 个字符", 400);
+  if (pickupProxyPhone.length > 20)
+    throw new AppError("代领人电话不能超过 20 个字符", 400);
 
   const current = await getAccessiblePackage(prisma, actor, { pickupCode });
   if (signedQr && (signedQr.packageId !== current.id || signedQr.pickupCode !== current.pickupCode)) {
@@ -538,42 +559,73 @@ export async function verifyPackage(prisma, actor, payload) {
   if (current.status === PACKAGE_STATUS.PICKED)
     throw new AppError("该包裹已核销，不能重复核销", 400);
 
-  const updated = await prisma.$transaction(async (tx) => {
+  const additionalIds = [...new Set(parsedAdditionalIds)].filter(
+    (id) => id !== current.id,
+  );
+
+  const updatedList = await prisma.$transaction(async (tx) => {
+    const pkgClient = tx.package || prisma.package;
+    if (additionalIds.length > 0) {
+      const candidates = await pkgClient.findMany({
+        where: {
+          id: { in: additionalIds },
+          storeId: current.storeId,
+          deletedAt: null,
+          status: PACKAGE_STATUS.READY_PICKUP,
+        },
+        select: { id: true },
+      });
+      if (candidates.length !== additionalIds.length) {
+        throw new AppError("部分关联包裹不存在、无权限或已核销", 400);
+      }
+    }
+    const targetIds = [current.id, ...additionalIds];
     const claimed = await packageRepository.updateMany(tx, {
-      where: { id: { in: [current.id, ...additionalIds] }, storeId: current.storeId, status: PACKAGE_STATUS.READY_PICKUP },
-            data: {
+      where: {
+        id: { in: targetIds },
+        storeId: current.storeId,
+        deletedAt: null,
+        status: PACKAGE_STATUS.READY_PICKUP,
+      },
+      data: {
         status: PACKAGE_STATUS.PICKED,
         pickedAt: new Date(),
         pickupMethod,
         expressTrackingNo: pickupMethod === 2 ? expressTrackingNo : null,
-        pickupProxyName: [0, 1].includes(pickupMethod) ? (payload.pickupProxyName || null) : null,
-        pickupProxyPhone: [0, 1].includes(pickupMethod) ? (payload.pickupProxyPhone || null) : null,
+        pickupProxyName: pickupProxyName || null,
+        pickupProxyPhone: pickupProxyPhone || null,
         verifiedBy: actor.id,
         updatedBy: actor.id,
       },
     });
-    if (claimed.count === 0)
-      throw new AppError("该包裹已核销，不能重复核销", 400);
-    const updatedList = await prisma.package.findMany({
-      where: { id: { in: [current.id, ...additionalIds] } },
+    if (claimed.count !== targetIds.length) {
+      throw new AppError(
+        claimed.count === 0 ? "该包裹已核销，不能重复核销" : "部分关联包裹状态已变更，请刷新后重试",
+        claimed.count === 0 ? 400 : 409,
+      );
+    }
+    const list = await pkgClient.findMany({
+      where: { id: { in: targetIds } },
       include: packageInclude(),
     });
-    for (const pkg of updatedList) {
+    for (const pkg of list) {
       if (pkg.processingPlanId) {
         await syncPlanAfterPackagePickup(tx, pkg.processingPlanId, actor.id);
       }
+      await recordOperation(tx, actor, {
+        module: "package",
+        action: "verify",
+        targetId: pkg.id,
+        storeId: pkg.storeId,
+        description: "核销包裹",
+      });
     }
-    const updated = updatedList.find(p => p.id === current.id);
-    await recordOperation(tx, actor, {
-      module: "package",
-      action: "verify",
-      targetId: updated.id,
-      storeId: updated.storeId,
-      description: "核销包裹",
-    });
-    return updated;
+    return list;
   });
-  await publishPackageRobotEvent(prisma, "PACKAGE_VERIFIED", updated, actor);
+  const updated = updatedList.find((p) => p.id === current.id) || updatedList[0];
+  for (const pkg of updatedList) {
+    await publishPackageRobotEvent(prisma, "PACKAGE_VERIFIED", pkg, actor);
+  }
   return withPickupQrContent(updated);
 }
 
@@ -594,13 +646,19 @@ export async function incrementPrintCount(prisma, actor, id) {
 }
 
 export async function getRelatedPackages(prisma, actor, pickupCode) {
-  const current = await getAccessiblePackage(prisma, actor, { pickupCode });
+  const normalizedCode = String(pickupCode || "").replace(/\D/g, "");
+  if (!normalizedCode) {
+    throw new AppError("请提供取货码", 400);
+  }
+  const current = await getAccessiblePackage(prisma, actor, {
+    pickupCode: normalizedCode,
+  });
   if (!current.receiverPhone && !current.receiverName) return [];
-  
+
   const OR = [];
   if (current.receiverPhone) OR.push({ receiverPhone: current.receiverPhone });
   if (current.receiverName) OR.push({ receiverName: current.receiverName });
-  
+
   const related = await prisma.package.findMany({
     where: {
       id: { not: current.id },
@@ -610,7 +668,7 @@ export async function getRelatedPackages(prisma, actor, pickupCode) {
       OR,
     },
     include: packageInclude(),
-    orderBy: { createdAt: 'desc' },
+    orderBy: { createdAt: "desc" },
   });
-  return related;
+  return related.map(withPickupQrContent);
 }

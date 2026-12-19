@@ -18,7 +18,9 @@ import {
 import {
   createPackage,
   deletePackage,
+  getRelatedPackages,
   listPackages,
+  verifyPackage,
 } from "../src/services/adminPackageService.js";
 import {
   getMyPackageDetail,
@@ -540,4 +542,104 @@ test("store admins cannot create or delete users", async () => {
     { statusCode: 403 },
   );
   await assert.rejects(() => deleteUser({}, 7, actor), { statusCode: 403 });
+});
+
+test("listPackages matches formatted pickup codes with hyphen in keyword search", async () => {
+  let capturedWhere = null;
+  const prisma = {
+    package: {
+      findMany: async ({ where }) => {
+        capturedWhere = where;
+        return [];
+      },
+      count: async () => 0,
+    },
+  };
+  await listPackages(prisma, actor, { keyword: "123-456" });
+  assert.equal(
+    capturedWhere.OR.some(
+      (clause) => clause.pickupCode && clause.pickupCode.contains === "123456",
+    ),
+    true,
+  );
+});
+
+test("verifyPackage validates additionalPackageIds, trims proxy fields, and getRelatedPackages normalizes pickupCode", async () => {
+  const pkg1 = {
+    id: 1,
+    storeId: 3,
+    pickupCode: "123456",
+    receiverPhone: "13800000000",
+    receiverName: "张三",
+    status: 0,
+    deletedAt: null,
+    processingPlanId: null,
+  };
+  const pkg2 = {
+    id: 2,
+    storeId: 3,
+    pickupCode: "654321",
+    receiverPhone: "13800000000",
+    receiverName: "张三",
+    status: 0,
+    deletedAt: null,
+    processingPlanId: null,
+  };
+  let updateData = null;
+  const prisma = {
+    $transaction: async (cb) => cb(prisma),
+    package: {
+      findFirst: async ({ where }) =>
+        where.pickupCode === "123456" ? pkg1 : null,
+      findMany: async ({ where }) => {
+        if (where.id?.not === 1) return [pkg2];
+        if (where.id?.in) {
+          return where.id.in
+            .filter((id) => [1, 2].includes(id))
+            .map((id) => (id === 1 ? pkg1 : pkg2));
+        }
+        return [];
+      },
+      updateMany: async ({ where, data }) => {
+        updateData = data;
+        return { count: where.id.in.filter((id) => [1, 2].includes(id)).length };
+      },
+    },
+    operationLog: { create: async () => ({ id: 1 }) },
+    robotBusinessEvent: { create: async () => ({ id: 1 }) },
+  };
+
+  await assert.rejects(
+    verifyPackage(prisma, actor, {
+      pickupCode: "123456",
+      pickupMethod: 1,
+      additionalPackageIds: ["abc"],
+    }),
+    /关联包裹参数不正确/,
+  );
+
+  await assert.rejects(
+    verifyPackage(prisma, actor, {
+      pickupCode: "123456",
+      pickupMethod: 1,
+      additionalPackageIds: [999],
+    }),
+    /部分关联包裹不存在、无权限或已核销/,
+  );
+
+  const verified = await verifyPackage(prisma, actor, {
+    pickupCode: "123-456",
+    pickupMethod: 1,
+    pickupProxyName: " 李四 ",
+    pickupProxyPhone: " 13900000000 ",
+    additionalPackageIds: [2],
+  });
+  assert.equal(verified.id, 1);
+  assert.equal(updateData.pickupProxyName, "李四");
+  assert.equal(updateData.pickupProxyPhone, "13900000000");
+
+  const related = await getRelatedPackages(prisma, actor, "123-456");
+  assert.equal(related.length, 1);
+  assert.equal(related[0].id, 2);
+  assert.equal(typeof related[0].pickupQrContent, "string");
 });

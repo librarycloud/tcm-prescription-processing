@@ -373,7 +373,8 @@ export function reverseProductDifference(id, data) {
 }
 
 export function getE6PharmacyProducts(params = {}) {
-  return request({ url: '/admin/e6-pharmacy/products', data: params });
+  const { forceRefresh, ...query } = params || {};
+  return request({ url: '/admin/e6-pharmacy/products', data: query, forceRefresh: Boolean(forceRefresh) });
 }
 
 export function getGoodsChecks(params = {}) {
