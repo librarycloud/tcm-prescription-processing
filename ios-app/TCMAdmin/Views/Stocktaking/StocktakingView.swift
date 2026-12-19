@@ -6,11 +6,19 @@ public struct StocktakingView: View {
     var session = SessionManager.shared
     @State private var stocktakings: [StocktakingModel] = []
     @State private var isLoading = false
+    @State private var isLoadingMore = false
+    @State private var currentPage = 1
+    @State private var totalPages = 1
     @State private var errorMessage: String? = nil
     @State private var isCreateSheetPresented = false
     @State private var currentTaskID: UUID = UUID()
     @State private var loadTask: Task<Void, Never>? = nil
     @State private var splitSelectedDetailId: Int? = nil
+    @State private var hasAppearedOnce = false
+
+    private var isStoreStaff: Bool {
+        session.currentUser?.role == 3
+    }
     
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var gridColumns: [GridItem] {
@@ -68,17 +76,19 @@ public struct StocktakingView: View {
             // 顶部标题与操作栏
             VStack(spacing: 12) {
                 SectionHeader(title: "商品盘点", subtitle: "商品盘点计划与差异录入") {
-                    Button(action: { isCreateSheetPresented = true }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus.circle.fill")
-                            Text("新建盘点")
+                    if !isStoreStaff {
+                        Button(action: { isCreateSheetPresented = true }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus.circle.fill")
+                                Text("新建盘点")
+                            }
+                            .scaledFont(13, weight: .semibold)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.appPrimary)
+                            .clipShape(.rect(cornerRadius: 8))
                         }
-                        .scaledFont(13, weight: .semibold)
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Color.appPrimary)
-                        .clipShape(.rect(cornerRadius: 8))
                     }
                 }
             }
@@ -168,11 +178,34 @@ public struct StocktakingView: View {
                             }
                             .onTapGesture {
                                 hideKeyboard()
-                                router.navigate(to: .stocktakingDetail(checkId: item.id))
+                                if sizeClass == .regular {
+                                    splitSelectedDetailId = item.id
+                                } else {
+                                    router.navigate(to: .stocktakingDetail(checkId: item.id))
+                                }
                             }
                         }
                     }
                     .padding(16)
+
+                    if currentPage < totalPages {
+                        Button(action: {
+                            Task { await loadMoreStocktakings() }
+                        }) {
+                            HStack(spacing: 6) {
+                                if isLoadingMore {
+                                    ProgressView().scaleEffect(0.8)
+                                }
+                                Text(isLoadingMore ? "加载中..." : "加载更多盘点单")
+                                    .scaledFont(13, weight: .medium)
+                                    .foregroundStyle(Color.appPrimary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                        .disabled(isLoadingMore)
+                        .padding(.bottom, 12)
+                    }
                 }
                 .refreshable {
                     ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
@@ -183,6 +216,7 @@ public struct StocktakingView: View {
         }
         .sheet(isPresented: $isCreateSheetPresented) {
             CreateGoodsCheckSheet(stores: session.stores) {
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
                 startLoadStocktakings()
             }
         }
@@ -190,7 +224,14 @@ public struct StocktakingView: View {
             startLoadStocktakings()
         }
         .scrollDismissesKeyboard(.interactively)
+        .onAppear {
+            if hasAppearedOnce {
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
+                startLoadStocktakings()
+            }
+        }
         .task {
+            hasAppearedOnce = true
             await session.loadStoresIfNeeded()
             await loadStocktakings()
         }
@@ -212,14 +253,37 @@ public struct StocktakingView: View {
         isLoading = true
         errorMessage = nil
         do {
-            let result = try await ApiClient.shared.fetchStocktakings(storeId: session.selectedStoreId)
-            guard !Task.isCancelled else { return }
-            self.stocktakings = result
+            let res = try await ApiClient.shared.fetchStocktakingsPage(storeId: session.selectedStoreId, page: 1, pageSize: 20)
+            guard !Task.isCancelled, currentTaskID == taskID else { return }
+            self.stocktakings = res.list
+            self.currentPage = 1
+            self.totalPages = res.pages
+        } catch is CancellationError {
+            // ignore
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, currentTaskID == taskID else { return }
             self.errorMessage = error.localizedDescription
         }
         if currentTaskID == taskID { isLoading = false }
+    }
+
+    private func loadMoreStocktakings() async {
+        guard !isLoadingMore, currentPage < totalPages else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        let nextPage = currentPage + 1
+        do {
+            let res = try await ApiClient.shared.fetchStocktakingsPage(storeId: session.selectedStoreId, page: nextPage, pageSize: 20)
+            guard !Task.isCancelled else { return }
+            let existingIds = Set(stocktakings.map(\.id))
+            self.stocktakings.append(contentsOf: res.list.filter { !existingIds.contains($0.id) })
+            self.currentPage = nextPage
+            self.totalPages = res.pages
+        } catch is CancellationError {
+            // ignore
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
     }
 }
 
@@ -251,11 +315,23 @@ struct CreateGoodsCheckSheet: View {
     let stores: [StoreItem]
     let onCreated: () -> Void
     
+    private var session = SessionManager.shared
     @State private var checkName = ""
-    @State private var checkType = 1 // 1: 日盘, 2: 月盘, 3: 抽盘
+    @State private var checkType = 1 // 1: 临时, 2: 季度, 3: 年度
     @State private var selectedStoreId: Int? = nil
     @State private var isSubmitting = false
     @State private var errorMessage: String? = nil
+
+    private var availableStores: [StoreItem] {
+        stores.isEmpty ? session.stores : stores
+    }
+
+    private var canCreate: Bool {
+        let trimmed = checkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || isSubmitting { return false }
+        if session.isSuperAdmin && selectedStoreId == nil { return false }
+        return true
+    }
     
     var body: some View {
         NavigationStack {
@@ -264,17 +340,25 @@ struct CreateGoodsCheckSheet: View {
                     TextField("盘点单名称 (如：2026年3月全店盘点)", text: $checkName)
                     
                     Picker("盘点类型", selection: $checkType) {
-                        Text("日盘").tag(1)
-                        Text("月盘").tag(2)
-                        Text("抽盘").tag(3)
+                        Text("临时").tag(1)
+                        Text("季度").tag(2)
+                        Text("年度").tag(3)
                     }
                     .pickerStyle(SegmentedPickerStyle())
                     
-                    if !stores.isEmpty {
-                        Picker("盘点门店", selection: $selectedStoreId) {
-                            Text("默认当前门店").tag(nil as Int?)
-                            ForEach(stores) { st in
-                                Text(st.name).tag(st.id as Int?)
+                    if session.isSuperAdmin {
+                        if availableStores.isEmpty {
+                            HStack {
+                                Text("盘点门店")
+                                Spacer()
+                                Text("暂无可选门店").foregroundStyle(Color.muted)
+                            }
+                        } else {
+                            Picker("盘点门店", selection: $selectedStoreId) {
+                                Text("请选择门店").tag(nil as Int?)
+                                ForEach(availableStores) { st in
+                                    Text(st.name).tag(st.id as Int?)
+                                }
                             }
                         }
                     }
@@ -287,8 +371,16 @@ struct CreateGoodsCheckSheet: View {
                 }
             }
             .onAppear {
-                if selectedStoreId == nil {
-                    selectedStoreId = SessionManager.shared.selectedStoreId ?? stores.first?.id
+                if session.isSuperAdmin && selectedStoreId == nil {
+                    selectedStoreId = session.selectedStoreId ?? availableStores.first?.id
+                }
+            }
+            .task {
+                if session.isSuperAdmin && availableStores.isEmpty {
+                    await session.loadStoresIfNeeded(force: true)
+                    if selectedStoreId == nil {
+                        selectedStoreId = session.selectedStoreId ?? session.stores.first?.id
+                    }
                 }
             }
             .navigationTitle("新建盘点单")
@@ -305,7 +397,7 @@ struct CreateGoodsCheckSheet: View {
                             Text("创建").bold()
                         }
                     }
-                    .disabled(checkName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
+                    .disabled(!canCreate)
                 }
             }
         }
@@ -344,10 +436,17 @@ public struct StocktakingDetailView: View {
     @State private var detail: StocktakingModel? = nil
     @State private var isLoading = false
     @State private var itemFilter = "all" // all, counted, mine, missing, recount, diff
+    @State private var detailPage = 1
+    @State private var detailLoadTask: Task<Void, Never>? = nil
     @State private var searchTask: Task<Void, Never>? = nil
     @State private var errorMessage: String? = nil
     @State private var isFinishing = false
     @State private var showFinishAlert = false
+
+    private var session = SessionManager.shared
+    private var isStoreStaff: Bool {
+        session.currentUser?.role == 3
+    }
     
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var gridColumns: [GridItem] {
@@ -362,15 +461,23 @@ public struct StocktakingDetailView: View {
     @State private var candidateKeyword = ""
     @State private var candidates: [StocktakingCandidateModel] = []
     @State private var selectedCandidate: StocktakingCandidateModel? = nil
+    @State private var candidateCountLocation = ""
+    @State private var candidateSearchError: String? = nil
+    @State private var isSearchingCandidates = false
     @State private var countInputQty = ""
     @State private var isAddingItem = false
+    @State private var isAddingManualBatch = false
+    @State private var manualBatchNo = ""
     @State private var recountTargetItem: StocktakingItemModel? = nil
     @State private var recountInputQty = ""
     @State private var isRecounting = false
+    @State private var initialEditTargetItem: StocktakingItemModel? = nil
+    @State private var initialEditQty = ""
+    @State private var initialEditLocation = ""
+    @State private var isEditingInitial = false
     
-    // 批次/货位编辑状态
+    // 货位编辑状态
     @State private var editTargetItem: StocktakingItemModel? = nil
-    @State private var editBatchNo = ""
     @State private var editLocationCode = ""
     @State private var isUpdatingLocation = false
     @State private var currentTaskID: UUID = UUID()
@@ -487,57 +594,123 @@ public struct StocktakingDetailView: View {
                                 SearchBarField(
                                     text: $candidateKeyword,
                                     placeholder: "搜索药材名称/编码/条码...",
-                                    onSearch: { searchCandidates() },
-                                    onScan: { Router.shared.presentScanner(enableOCR: true) }
+                                    onSearch: { searchCandidates(force: true) },
+                                    onScan: {
+                                        Router.shared.presentScanner(enableOCR: true) { scannedCode in
+                                            candidateKeyword = scannedCode
+                                            searchCandidates(force: true)
+                                        }
+                                    }
                                 )
                                 .onChange(of: candidateKeyword) {
-                                    searchCandidates()
+                                    selectedCandidate = nil
+                                    candidateCountLocation = ""
+                                    candidateSearchError = nil
+                                    isAddingManualBatch = false
+                                    manualBatchNo = ""
+                                    searchCandidates(force: false)
+                                }
+
+                                if isSearchingCandidates {
+                                    ProgressView("正在搜索候选商品...")
+                                        .scaledFont(12)
+                                }
+
+                                if let sErr = candidateSearchError {
+                                    Text(sErr)
+                                        .scaledFont(12)
+                                        .foregroundStyle(Color.danger)
                                 }
                                 
                                 // 候选药品下拉/选择
                                 if !candidates.isEmpty {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Text("匹配到 \(candidates.count) 个商品，请选择：")
-                                            .scaledFont(11)
-                                            .foregroundStyle(Color.muted)
+                                        HStack {
+                                            Text("匹配到 \(candidates.count) 条记录，请选择：")
+                                                .scaledFont(11)
+                                                .foregroundStyle(Color.muted)
+                                            Spacer()
+                                            if let firstCand = candidates.first {
+                                                Button(action: {
+                                                    selectedCandidate = firstCand
+                                                    isAddingManualBatch = true
+                                                    manualBatchNo = ""
+                                                    candidateCountLocation = ""
+                                                    countInputQty = ""
+                                                }) {
+                                                    Text("+ 新增批号")
+                                                        .scaledFont(11, weight: .semibold)
+                                                        .foregroundStyle(Color.appPrimary)
+                                                }
+                                            }
+                                        }
                                         
-                                         ForEach(Array(candidates.prefix(4))) { cand in
-                                             CandidateRowView(
-                                                 cand: cand,
-                                                 isSelected: selectedCandidate?.id == cand.id,
-                                                 onSelect: {
-                                                     selectedCandidate = cand
-                                                     countInputQty = ""
-                                                 }
-                                             )
-                                         }
+                                        ForEach(candidates) { cand in
+                                            CandidateRowView(
+                                                cand: cand,
+                                                isSelected: selectedCandidate?.id == cand.id,
+                                                showStock: !isStoreStaff,
+                                                onSelect: {
+                                                    isAddingManualBatch = false
+                                                    manualBatchNo = ""
+                                                    selectedCandidate = cand
+                                                    candidateCountLocation = cand.countLocationCode ?? cand.countLocationName ?? ""
+                                                    if cand.canEditRecount, let r = cand.recountQty {
+                                                        countInputQty = formatQty(r)
+                                                    } else if cand.canEditInitial, let f = cand.firstCountQty {
+                                                        countInputQty = formatQty(f)
+                                                    } else {
+                                                        countInputQty = ""
+                                                    }
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                                 
                                 // 实盘数量录入
                                 if let selected = selectedCandidate {
-                                    HStack(spacing: 8) {
-                                        TextField("输入实盘数量", text: $countInputQty)
-                                            .keyboardType(.decimalPad)
-                                            .textFieldStyle(RoundedBorderTextFieldStyle())
-                                        
-                                        Text(selected.unit ?? "")
-                                            .scaledFont(13)
-                                            .foregroundStyle(Color.muted)
-                                        
-                                        Button(action: submitInitialCount) {
-                                            HStack(spacing: 4) {
-                                                if isAddingItem { ProgressView() }
-                                                Text("确认录入").bold()
-                                            }
-                                            .scaledFont(13)
-                                            .foregroundStyle(Color.white)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 7)
-                                            .background(Color.appPrimary)
-                                            .clipShape(.rect(cornerRadius: 6))
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        if isAddingManualBatch {
+                                            Text("为 \(selected.name) 新增盘点批号")
+                                                .scaledFont(12, weight: .semibold)
+                                                .foregroundStyle(Color.appPrimary)
+                                            TextField("输入新增批号", text: $manualBatchNo)
+                                                .textFieldStyle(RoundedBorderTextFieldStyle())
+                                        } else {
+                                            Text("已选：\(selected.name) · 批号：\(selected.batchNo?.isEmpty == false ? selected.batchNo! : "-")")
+                                                .scaledFont(12, weight: .medium)
+                                                .foregroundStyle(Color.ink)
                                         }
-                                        .disabled(countInputQty.isEmpty || isAddingItem)
+
+                                        if !selected.needsRecount && !selected.canEditRecount {
+                                            TextField("盘点货位编码/名称（无变化可留空）", text: $candidateCountLocation)
+                                                .textFieldStyle(RoundedBorderTextFieldStyle())
+                                        }
+
+                                        HStack(spacing: 8) {
+                                            TextField(selected.needsRecount || selected.canEditRecount ? "输入复盘数量" : "输入实盘数量", text: $countInputQty)
+                                                .keyboardType(.decimalPad)
+                                                .textFieldStyle(RoundedBorderTextFieldStyle())
+                                            
+                                            Text(selected.unit ?? "")
+                                                .scaledFont(13)
+                                                .foregroundStyle(Color.muted)
+                                            
+                                            Button(action: submitCandidateCount) {
+                                                HStack(spacing: 4) {
+                                                    if isAddingItem { ProgressView() }
+                                                    Text(selected.canEditRecount ? "保存复盘" : (selected.needsRecount ? "提交复盘" : (selected.canEditInitial ? "保存修改" : "确认录入"))).bold()
+                                                }
+                                                .scaledFont(13)
+                                                .foregroundStyle(Color.white)
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 7)
+                                                .background(Color.appPrimary)
+                                                .clipShape(.rect(cornerRadius: 6))
+                                            }
+                                            .disabled(countInputQty.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAddingItem || (isAddingManualBatch && manualBatchNo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                                        }
                                     }
                                     .padding(.top, 4)
                                 }
@@ -547,10 +720,12 @@ public struct StocktakingDetailView: View {
                     
                     // 3. 盘点条目明细列表
                     let items = item.items ?? []
+                    let pageTotal = item.pagination?.total ?? items.count
+                    let totalPagesCount = max(1, item.pagination?.pages ?? 1)
                     VStack(alignment: .leading, spacing: 8) {
                         SectionHeader(
                             title: "盘点条目明细",
-                            subtitle: "共 \(items.count) 项"
+                            subtitle: "共 \(pageTotal) 项"
                         )
                         
                         if items.isEmpty {
@@ -573,6 +748,7 @@ public struct StocktakingDetailView: View {
                                                 .scaledFont(14, weight: .bold)
                                                 .foregroundStyle(Color.ink)
                                             Spacer()
+                                            StatusPill(text: row.statusLabel)
                                             let loc = row.displayLocation
                                             if !loc.isEmpty {
                                                 Text(loc)
@@ -600,11 +776,10 @@ public struct StocktakingDetailView: View {
                                                 
                                             Spacer()
                                             
-                                            if item.status != 2 && row.itemId != nil {
+                                            if item.status != 2 && row.itemId != nil && row.reviewStatus != 1 && row.firstCountQty != nil && (!isStoreStaff || row.canEditInitial == true || row.canEditRecount == true) {
                                                 Button(action: {
                                                     editTargetItem = row
-                                                    editBatchNo = row.batchNo ?? ""
-                                                    editLocationCode = row.displayLocation
+                                                    editLocationCode = row.countLocationCode ?? row.countLocationName ?? ""
                                                 }) {
                                                     Image(systemName: "pencil")
                                                         .scaledFont(13)
@@ -617,11 +792,13 @@ public struct StocktakingDetailView: View {
                                         Divider().foregroundStyle(Color.cardBorder)
                                         
                                         HStack(spacing: 12) {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text("系统账面").scaledFont(11).foregroundStyle(Color.muted)
-                                                Text("\(formatQty(row.systemQty)) \(row.productUnit)").scaledFont(16, weight: .bold)
+                                            if !isStoreStaff {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text("系统账面").scaledFont(11).foregroundStyle(Color.muted)
+                                                    Text("\(formatQty(row.activeSystemQty)) \(row.productUnit)").scaledFont(16, weight: .bold)
+                                                }
+                                                Spacer()
                                             }
-                                            Spacer()
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text("初盘实物").scaledFont(11).foregroundStyle(Color.muted)
                                                 Text(row.firstCountQty.map { "\(formatQty($0)) \(row.productUnit)" } ?? "-")
@@ -638,34 +815,63 @@ public struct StocktakingDetailView: View {
                                                 }
                                                 Spacer()
                                             }
-                                            VStack(alignment: .trailing, spacing: 2) {
-                                                Text("差异").scaledFont(11).foregroundStyle(Color.muted)
-                                                let diff = row.displayDiff
-                                                Text("\(diff > 0 ? "+" : "")\(formatQty(diff))")
-                                                    .scaledFont(18, weight: .bold)
-                                                    .foregroundStyle(diff == 0 ? Color.success : Color.danger)
+                                            if !isStoreStaff {
+                                                VStack(alignment: .trailing, spacing: 2) {
+                                                    Text("差异").scaledFont(11).foregroundStyle(Color.muted)
+                                                    if let diff = row.displayDiff {
+                                                        Text("\(diff > 0 ? "+" : "")\(formatQty(diff))")
+                                                            .scaledFont(18, weight: .bold)
+                                                            .foregroundStyle(diff == 0 ? Color.success : Color.danger)
+                                                    } else {
+                                                        Text("-")
+                                                            .scaledFont(18, weight: .bold)
+                                                            .foregroundStyle(Color.muted)
+                                                    }
+                                                }
                                             }
                                         }
                                         
-                                        // 复盘操作入口
-                                        if item.status != 2 && row.displayDiff != 0 && row.itemId != nil {
+                                        // 录入/复盘/修改操作入口
+                                        let canRecountAction = item.status != 2 && (row.canEditRecount == true || row.needsRecount == true) && row.itemId != nil
+                                        let canEditInitialAction = item.status != 2 && row.canEditInitial == true && row.itemId != nil
+                                        if canRecountAction || canEditInitialAction {
                                             Divider().foregroundStyle(Color.cardBorder)
-                                            HStack {
+                                            HStack(spacing: 8) {
                                                 Spacer()
-                                                Button(action: {
-                                                    recountTargetItem = row
-                                                    recountInputQty = ""
-                                                }) {
-                                                    HStack(spacing: 4) {
-                                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                                        Text("复盘录入")
+                                                if canEditInitialAction {
+                                                    Button(action: {
+                                                        initialEditTargetItem = row
+                                                        initialEditQty = row.firstCountQty.map { formatQty($0) } ?? ""
+                                                        initialEditLocation = row.countLocationCode ?? row.countLocationName ?? ""
+                                                    }) {
+                                                        HStack(spacing: 4) {
+                                                            Image(systemName: "pencil")
+                                                            Text("修改初盘")
+                                                        }
+                                                        .scaledFont(12, weight: .semibold)
+                                                        .foregroundStyle(Color.appPrimary)
+                                                        .padding(.horizontal, 10)
+                                                        .padding(.vertical, 5)
+                                                        .background(Color.appPrimarySoft)
+                                                        .clipShape(.rect(cornerRadius: 6))
                                                     }
-                                                    .scaledFont(12, weight: .semibold)
-                                                    .foregroundStyle(Color.appPrimary)
-                                                    .padding(.horizontal, 10)
-                                                    .padding(.vertical, 5)
-                                                    .background(Color.appPrimarySoft)
-                                                    .clipShape(.rect(cornerRadius: 6))
+                                                }
+                                                if canRecountAction {
+                                                    Button(action: {
+                                                        recountTargetItem = row
+                                                        recountInputQty = row.canEditRecount == true ? (row.recountQty.map { formatQty($0) } ?? "") : ""
+                                                    }) {
+                                                        HStack(spacing: 4) {
+                                                            Image(systemName: "arrow.triangle.2.circlepath")
+                                                            Text(row.canEditRecount == true ? "修改复盘" : "复盘录入")
+                                                        }
+                                                        .scaledFont(12, weight: .semibold)
+                                                        .foregroundStyle(Color.appPrimary)
+                                                        .padding(.horizontal, 10)
+                                                        .padding(.vertical, 5)
+                                                        .background(Color.appPrimarySoft)
+                                                        .clipShape(.rect(cornerRadius: 6))
+                                                    }
                                                 }
                                             }
                                         }
@@ -673,11 +879,39 @@ public struct StocktakingDetailView: View {
                                 }
                             }
                             }
+
+                            if totalPagesCount > 1 {
+                                HStack {
+                                    Button("上一页") {
+                                        guard detailPage > 1 else { return }
+                                        detailPage -= 1
+                                        startLoadDetail()
+                                    }
+                                    .scaledFont(13, weight: .medium)
+                                    .disabled(detailPage <= 1 || isLoading)
+
+                                    Spacer()
+                                    Text("第 \(detailPage) / \(totalPagesCount) 页")
+                                        .scaledFont(12)
+                                        .foregroundStyle(Color.muted)
+                                    Spacer()
+
+                                    Button("下一页") {
+                                        guard detailPage < totalPagesCount else { return }
+                                        detailPage += 1
+                                        startLoadDetail()
+                                    }
+                                    .scaledFont(13, weight: .medium)
+                                    .disabled(detailPage >= totalPagesCount || isLoading)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.top, 4)
+                            }
                         }
                     }
                     
                     // 4. 完成盘点单按钮
-                    if item.status != 2 {
+                    if item.status != 2 && !isStoreStaff {
                         Button(action: { showFinishAlert = true }) {
                             HStack {
                                 if isFinishing { ProgressView().padding(.trailing, 6) }
@@ -726,14 +960,14 @@ public struct StocktakingDetailView: View {
                     Section(header: Text("商品信息")) {
                         Text(target.productName).font(.headline)
                         Text("规格：\(target.productSpec)").foregroundStyle(Color.muted)
+                        Text("批号：\(target.batchNo?.isEmpty == false ? target.batchNo! : "-")").foregroundStyle(Color.muted)
                     }
                     
-                    Section(header: Text("编辑批次与货位")) {
-                        TextField("批号", text: $editBatchNo)
-                        TextField("盘点货位", text: $editLocationCode)
+                    Section(header: Text("修改盘点货位")) {
+                        TextField("输入货位编码（留空表示未变化）", text: $editLocationCode)
                     }
                 }
-                .navigationTitle("修改信息")
+                .navigationTitle("修改货位")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -748,12 +982,46 @@ public struct StocktakingDetailView: View {
                 }
             }
         }
+        .sheet(item: $initialEditTargetItem) { target in
+            NavigationStack {
+                Form {
+                    Section(header: Text("修改初盘商品")) {
+                        Text(target.productName).font(.headline)
+                        Text("批号：\(target.batchNo?.isEmpty == false ? target.batchNo! : "-")").foregroundStyle(Color.muted)
+                        if !isStoreStaff {
+                            Text("账面库存：\(formatQty(target.systemQty)) \(target.productUnit)").foregroundStyle(Color.muted)
+                        }
+                    }
+
+                    Section(header: Text("初盘实物与货位")) {
+                        TextField("输入初盘数量", text: $initialEditQty)
+                            .keyboardType(.decimalPad)
+                        TextField("盘点货位编码（留空表示未变化）", text: $initialEditLocation)
+                    }
+                }
+                .navigationTitle("修改初盘")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { initialEditTargetItem = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            submitInitialEdit(target: target)
+                        }
+                        .disabled(initialEditQty.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isEditingInitial)
+                    }
+                }
+            }
+        }
         .sheet(item: $recountTargetItem) { target in
             NavigationStack {
                 Form {
                     Section(header: Text("复盘商品")) {
                         Text(target.productName).font(.headline)
-                        Text("账面库存：\(formatQty(target.systemQty)) \(target.productUnit)").foregroundStyle(Color.muted)
+                        if !isStoreStaff {
+                            Text("账面库存：\(formatQty(target.activeSystemQty)) \(target.productUnit)").foregroundStyle(Color.muted)
+                        }
                         Text("初盘数量：\(target.firstCountQty.map { "\(formatQty($0)) \(target.productUnit)" } ?? "-")").foregroundStyle(Color.muted)
                     }
                     
@@ -772,7 +1040,7 @@ public struct StocktakingDetailView: View {
                         Button("提交") {
                             submitRecount(targetId: target.id)
                         }
-                        .disabled(recountInputQty.isEmpty || isRecounting)
+                        .disabled(recountInputQty.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRecounting)
                     }
                 }
             }
@@ -785,12 +1053,17 @@ public struct StocktakingDetailView: View {
             ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check/\(checkId)"])
             await loadDetail()
         }
+        .onDisappear {
+            searchTask?.cancel()
+            detailLoadTask?.cancel()
+        }
     }
     
     private func filterCell(title: String, count: Int, key: String, isWarning: Bool = false, isDanger: Bool = false) -> some View {
         Button(action: {
             itemFilter = key
-            Task { await loadDetail() }
+            detailPage = 1
+            startLoadDetail()
         }) {
             VStack(spacing: 2) {
                 Text(title).scaledFont(11).foregroundStyle(Color.muted)
@@ -808,6 +1081,11 @@ public struct StocktakingDetailView: View {
         }
         .buttonStyle(PlainButtonStyle())
     }
+
+    private func startLoadDetail() {
+        detailLoadTask?.cancel()
+        detailLoadTask = Task { await loadDetail() }
+    }
     
     private func loadDetail() async {
         let taskID = UUID()
@@ -816,53 +1094,115 @@ public struct StocktakingDetailView: View {
         errorMessage = nil
         do {
             let filterParam = itemFilter == "all" ? "" : (itemFilter == "diff" ? "adjustment" : itemFilter)
-            self.detail = try await ApiClient.shared.fetchStocktakingDetail(id: checkId, status: filterParam)
+            let fetched = try await ApiClient.shared.fetchStocktakingDetail(id: checkId, status: filterParam, page: detailPage, pageSize: 20)
+            guard !Task.isCancelled, currentTaskID == taskID else { return }
+            let pages = max(1, fetched.pagination?.pages ?? 1)
+            if detailPage > pages {
+                detailPage = pages
+                let clamped = try await ApiClient.shared.fetchStocktakingDetail(id: checkId, status: filterParam, page: detailPage, pageSize: 20)
+                guard !Task.isCancelled, currentTaskID == taskID else { return }
+                self.detail = clamped
+            } else {
+                self.detail = fetched
+            }
+        } catch is CancellationError {
+            // ignore
         } catch {
+            guard !Task.isCancelled, currentTaskID == taskID else { return }
             self.errorMessage = error.localizedDescription
         }
         if currentTaskID == taskID { isLoading = false }
     }
     
-    private func searchCandidates() {
+    private func searchCandidates(force: Bool = false) {
         let keyword = candidateKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
         searchTask?.cancel()
+        candidateSearchError = nil
         if keyword.isEmpty {
             candidates = []
+            isSearchingCandidates = false
             return
         }
-        if keyword.shouldSkipAutoSearch { return }
+        if !force && keyword.shouldSkipAutoSearch { return }
         searchTask = Task { @MainActor in
-            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+            if !force {
+                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+            }
             guard !Task.isCancelled else { return }
-            let res = (try? await ApiClient.shared.fetchGoodsCheckCandidates(checkId: checkId, keyword: keyword)) ?? []
-            guard !Task.isCancelled, candidateKeyword.trimmingCharacters(in: .whitespacesAndNewlines) == keyword else { return }
-            self.candidates = res
-            if res.count == 1 {
-                self.selectedCandidate = res.first
-                self.countInputQty = ""
+            isSearchingCandidates = true
+            defer { isSearchingCandidates = false }
+            do {
+                let res = try await ApiClient.shared.fetchGoodsCheckCandidates(checkId: checkId, keyword: keyword)
+                guard !Task.isCancelled, candidateKeyword.trimmingCharacters(in: .whitespacesAndNewlines) == keyword else { return }
+                self.candidates = res
+                if res.count == 1, let single = res.first {
+                    self.selectedCandidate = single
+                    self.candidateCountLocation = single.countLocationCode ?? single.countLocationName ?? ""
+                    if single.canEditRecount, let r = single.recountQty {
+                        self.countInputQty = formatQty(r)
+                    } else if single.canEditInitial, let f = single.firstCountQty {
+                        self.countInputQty = formatQty(f)
+                    } else {
+                        self.countInputQty = ""
+                    }
+                }
+            } catch is CancellationError {
+                // ignore
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.candidates = []
+                self.candidateSearchError = error.localizedDescription
             }
         }
     }
+
+    private func parseNonNegativeQty(_ raw: String) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard let qty = Double(trimmed), qty.isFinite, qty >= 0 else { return nil }
+        return qty
+    }
     
-    private func submitInitialCount() {
-        guard let cand = selectedCandidate, let qty = Double(countInputQty) else { return }
+    private func submitCandidateCount() {
+        guard let cand = selectedCandidate else { return }
+        guard let qty = parseNonNegativeQty(countInputQty) else {
+            errorMessage = "请输入大于等于0的有效数字"
+            return
+        }
+        let locTrimmed = candidateCountLocation.trimmingCharacters(in: .whitespacesAndNewlines)
         isAddingItem = true
+        errorMessage = nil
         Task {
             do {
-                try await ApiClient.shared.addGoodsCheckItem(
-                    checkId: checkId,
-                    productId: cand.productId,
-                    quantity: qty,
-                    locationCode: cand.locationCode,
-                    batchNo: cand.batchNo
-                )
+                if !isAddingManualBatch && (cand.canEditRecount || cand.needsRecount), let itemId = cand.checkItemId {
+                    try await ApiClient.shared.recountGoodsCheckItem(itemId: itemId, quantity: qty)
+                } else {
+                    let targetBatch = isAddingManualBatch
+                        ? manualBatchNo.trimmingCharacters(in: .whitespacesAndNewlines)
+                        : cand.batchNo
+                    let sysLocCode = isAddingManualBatch ? "" : cand.systemLocationCode
+                    let sysLocName = isAddingManualBatch ? "" : cand.systemLocationName
+                    try await ApiClient.shared.addGoodsCheckItem(
+                        checkId: checkId,
+                        productId: cand.productId,
+                        quantity: qty,
+                        itemId: (!isAddingManualBatch && cand.canEditInitial) ? cand.checkItemId : nil,
+                        locationCode: sysLocCode,
+                        locationName: sysLocName,
+                        countLocationCode: locTrimmed,
+                        batchNo: targetBatch
+                    )
+                }
                 await MainActor.run {
                     isAddingItem = false
                     selectedCandidate = nil
+                    candidateCountLocation = ""
+                    isAddingManualBatch = false
+                    manualBatchNo = ""
                     countInputQty = ""
                     candidates = []
                     candidateKeyword = ""
                 }
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
                 await loadDetail()
             } catch {
                 await MainActor.run {
@@ -872,11 +1212,50 @@ public struct StocktakingDetailView: View {
             }
         }
     }
+
+    private func submitInitialEdit(target: StocktakingItemModel) {
+        guard let pid = target.productId, let itemId = target.itemId else { return }
+        guard let qty = parseNonNegativeQty(initialEditQty) else {
+            errorMessage = "请输入大于等于0的有效数字"
+            return
+        }
+        isEditingInitial = true
+        errorMessage = nil
+        Task {
+            do {
+                try await ApiClient.shared.addGoodsCheckItem(
+                    checkId: checkId,
+                    productId: pid,
+                    quantity: qty,
+                    itemId: itemId,
+                    locationCode: target.systemLocationCode,
+                    locationName: target.systemLocationName,
+                    countLocationCode: initialEditLocation.trimmingCharacters(in: .whitespacesAndNewlines),
+                    batchNo: target.batchNo
+                )
+                await MainActor.run {
+                    isEditingInitial = false
+                    initialEditTargetItem = nil
+                }
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
+                await loadDetail()
+            } catch {
+                await MainActor.run {
+                    isEditingInitial = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
     
     private func submitRecount(targetId: Int) {
         guard targetId > 0 else { return }
-        guard let qty = Double(recountInputQty) else { return }
+        guard let qty = parseNonNegativeQty(recountInputQty) else {
+            errorMessage = "请输入大于等于0的有效数字"
+            return
+        }
         isRecounting = true
+        errorMessage = nil
         Task {
             do {
                 try await ApiClient.shared.recountGoodsCheckItem(itemId: targetId, quantity: qty)
@@ -885,6 +1264,7 @@ public struct StocktakingDetailView: View {
                     recountTargetItem = nil
                     recountInputQty = ""
                 }
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
                 await loadDetail()
             } catch {
                 await MainActor.run {
@@ -898,13 +1278,15 @@ public struct StocktakingDetailView: View {
     private func submitLocationUpdate(targetId: Int) {
         guard targetId > 0 else { return }
         isUpdatingLocation = true
+        errorMessage = nil
         Task {
             do {
-                try await ApiClient.shared.updateGoodsCheckLocation(itemId: targetId, batchNo: editBatchNo, locationCode: editLocationCode)
+                try await ApiClient.shared.updateGoodsCheckLocation(itemId: targetId, locationCode: editLocationCode)
                 await MainActor.run {
                     isUpdatingLocation = false
                     editTargetItem = nil
                 }
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
                 await loadDetail()
             } catch {
                 await MainActor.run {
@@ -917,12 +1299,14 @@ public struct StocktakingDetailView: View {
     
     private func finishCheck() {
         isFinishing = true
+        errorMessage = nil
         Task {
             do {
                 try await ApiClient.shared.finishGoodsCheck(id: checkId)
                 await MainActor.run {
                     isFinishing = false
                 }
+                ApiClient.shared.invalidateCache(prefixes: ["/admin/yd-goods-check"])
                 await loadDetail()
             } catch {
                 await MainActor.run {
@@ -934,7 +1318,7 @@ public struct StocktakingDetailView: View {
     }
     
     private func formatQty(_ val: Double?) -> String {
-        guard let v = val else { return "0" }
+        guard let v = val else { return "-" }
         return String(format: "%g", v)
     }
 }
@@ -943,20 +1327,31 @@ public struct StocktakingDetailView: View {
 private struct CandidateRowView: View {
     let cand: StocktakingCandidateModel
     let isSelected: Bool
+    var showStock: Bool = true
     let onSelect: () -> Void
     
     var body: some View {
         Button(action: onSelect) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(cand.name)
-                        .scaledFont(13, weight: .semibold)
-                        .foregroundStyle(Color.ink)
+                    HStack(spacing: 6) {
+                        Text(cand.name)
+                            .scaledFont(13, weight: .semibold)
+                            .foregroundStyle(Color.ink)
+                        if cand.canEditRecount {
+                            StatusPill(text: "修改复盘")
+                        } else if cand.needsRecount {
+                            StatusPill(text: "待复盘")
+                        } else if cand.counted {
+                            StatusPill(text: cand.reviewStatus == 2 ? "复核未通过" : (cand.reviewStatus == 1 ? "已复核" : "已初盘"))
+                        }
+                    }
                     
                     let spec = cand.specification ?? "-"
-                    let loc = cand.locationCode ?? "-"
-                    let stock = cand.currentStock.map { "  ·  库存: \(String(format: "%g", $0))" } ?? ""
-                    Text("规格: \(spec)  ·  货位: \(loc)\(stock)")
+                    let batch = cand.batchNo?.isEmpty == false ? cand.batchNo! : "-"
+                    let loc = cand.displayLocation
+                    let stock = showStock ? (cand.currentStock.map { "  ·  库存: \(String(format: "%g", $0))" } ?? "") : ""
+                    Text("规格: \(spec)  ·  批号: \(batch)  ·  货位: \(loc)\(stock)")
                         .scaledFont(11)
                         .foregroundStyle(Color.muted)
                 }

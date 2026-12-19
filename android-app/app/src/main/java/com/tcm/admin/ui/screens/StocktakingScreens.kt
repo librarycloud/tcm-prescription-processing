@@ -239,7 +239,18 @@ internal fun StocktakingScreen(
                         CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Primary, strokeWidth = 2.dp)
                     }
                 }
+            } else if (checks.loadState.append is LoadState.Error) {
+                item(key = "append_error") {
+                    val err = (checks.loadState.append as LoadState.Error).error
+                    ErrorStateView(message = err.message ?: "加载更多失败", onRetry = { checks.retry() })
+                }
             }
+        }
+    }
+
+    LaunchedEffect(createVisible) {
+        if (createVisible && isSuperAdmin && stores.isEmpty()) {
+            StoreScope.loadStores(context, isSuperAdmin = isSuperAdmin, force = true)
         }
     }
 
@@ -258,21 +269,34 @@ internal fun StocktakingScreen(
                         singleLine = true,
                         shape = FieldShape,
                     )
-                    if (isSuperAdmin && stores.size > 1) {
+                    if (isSuperAdmin) {
                         Spacer(Modifier.height(12.dp))
                         Text("所属门店 *", color = Ink, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                         Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            stores.forEach { store ->
-                                val sid = store.optInt("id")
-                                SegmentedButton(
-                                    label = store.displayField("name", "门店"),
-                                    selected = createStoreId == sid,
-                                    onClick = { createStoreId = sid },
-                                )
+                        if (stores.isEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("暂无门店列表", color = Danger, fontSize = 12.sp)
+                                TextButton(onClick = { scope.launch { StoreScope.loadStores(context, isSuperAdmin = isSuperAdmin, force = true) } }) {
+                                    Text("重试加载门店", fontSize = 12.sp)
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                stores.forEach { store ->
+                                    val sid = store.optInt("id")
+                                    SegmentedButton(
+                                        label = store.displayField("name", "门店"),
+                                        selected = createStoreId == sid,
+                                        onClick = { createStoreId = sid },
+                                    )
+                                }
                             }
                         }
                     }
@@ -331,11 +355,16 @@ internal fun StocktakingDetailScreen(
     var itemPages by rememberRetainedListValue(detailOwner, "pages") { 1 }
     var entryItem by remember { mutableStateOf<JSONObject?>(null) }
     var entryMode by remember { mutableStateOf(false) }
+    var finishing by remember(checkId) { mutableStateOf(false) }
+    var confirmFinish by remember(checkId) { mutableStateOf(false) }
     val isStoreStaff = user?.optInt("role", -1) == 3
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     LaunchedEffect(checkId, refreshKey, reload, itemPage, itemFilter) {
         val requestedPage = itemPage
         val requestedFilter = itemFilter
+        error = null
         fun requestStatus() = when (requestedFilter) {
             "missing" -> "missing"
             "recount" -> "recount"
@@ -355,8 +384,15 @@ internal fun StocktakingDetailScreen(
             }
         }.onSuccess { result ->
             if (itemPage != requestedPage || itemFilter != requestedFilter) return@onSuccess
+            error = null
+            val pages = result.optJSONObject("pagination")?.optInt("pages", 1)?.coerceAtLeast(1) ?: 1
+            if (itemPage > pages) {
+                itemPages = pages
+                itemPage = pages
+                return@onSuccess
+            }
             check = result
-            itemPages = result.optJSONObject("pagination")?.optInt("pages", 1)?.coerceAtLeast(1) ?: 1
+            itemPages = pages
         }
             .onFailure { error = it.message ?: "加载盘点详情失败" }
     }
@@ -368,12 +404,20 @@ internal fun StocktakingDetailScreen(
             .padding(16.dp),
     ) {
         if (check == null && error == null) AppEmptyState("加载盘点明细中...", icon = Icons.Rounded.HourglassEmpty)
-        if (error != null) ErrorStateView(message = error!!, onRetry = { reload++ })
+        if (error != null && check == null) {
+            ErrorStateView(message = error!!, onRetry = { reload++ })
+            return@Column
+        }
+        if (error != null) {
+            ErrorStateView(message = error!!, onRetry = { error = null; reload++ })
+        }
 
         check?.let { selected ->
             val items = selected.optJSONArray("items") ?: JSONArray()
             val itemList = (0 until items.length()).map { items.getJSONObject(it) }
             val paginationTotal = selected.optJSONObject("pagination")?.optInt("total", 0) ?: 0
+            val summary = selected.optJSONObject("summary")
+            val isCheckFinished = selected.optInt("status", 0) == 2
             fun selectFilter(filter: String) {
                 itemFilter = if (itemFilter == filter && filter != "all") "all" else filter
                 itemPage = 1
@@ -404,41 +448,45 @@ internal fun StocktakingDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MetricCell("总项数", "", Modifier.weight(1f), selected = itemFilter == "all") { selectFilter("all") }
-                    MetricCell("已盘", "", Modifier.weight(1f), selected = itemFilter == "counted") { selectFilter("counted") }
-                    MetricCell("我的记录", "", Modifier.weight(1f), selected = itemFilter == "mine") { selectFilter("mine") }
+                    MetricCell("总项数", summary?.optInt("total", 0)?.toString().orEmpty(), Modifier.weight(1f), selected = itemFilter == "all") { selectFilter("all") }
+                    MetricCell("已盘", summary?.optInt("counted", 0)?.toString().orEmpty(), Modifier.weight(1f), selected = itemFilter == "counted") { selectFilter("counted") }
+                    MetricCell("我的记录", summary?.optInt("mine", 0)?.toString().orEmpty(), Modifier.weight(1f), selected = itemFilter == "mine") { selectFilter("mine") }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MetricCell("漏盘", "", Modifier.weight(1f), selected = itemFilter == "missing") { selectFilter("missing") }
-                    MetricCell("待复盘", "", Modifier.weight(1f), selected = itemFilter == "recount") { selectFilter("recount") }
-                    MetricCell("有差异", "", Modifier.weight(1f), selected = itemFilter == "diff") { selectFilter("diff") }
+                    MetricCell("漏盘", summary?.optInt("missing", 0)?.toString().orEmpty(), Modifier.weight(1f), selected = itemFilter == "missing") { selectFilter("missing") }
+                    MetricCell("待复盘", summary?.optInt("pendingRecount", 0)?.toString().orEmpty(), Modifier.weight(1f), selected = itemFilter == "recount") { selectFilter("recount") }
+                    MetricCell("有差异", summary?.optInt("adjustment", 0)?.toString().orEmpty(), Modifier.weight(1f), selected = itemFilter == "diff") { selectFilter("diff") }
                 }
 
             }
 
-            Spacer(Modifier.height(14.dp))
-            StocktakingEntryScreen(
-                checkId = checkId,
-                user = user,
-                initialItem = entryItem,
-                onModeChanged = { active -> entryMode = active || entryItem != null },
-                onDismiss = {
-                    entryItem = null
-                    entryMode = false
-                },
-                onSaved = {
-                    val editingExistingItem = entryItem != null
-                    entryItem = null
-                    if (editingExistingItem) entryMode = false
-                    reload++
-                },
-            )
+            if (!isCheckFinished) {
+                Spacer(Modifier.height(14.dp))
+                StocktakingEntryScreen(
+                    checkId = checkId,
+                    user = user,
+                    initialItem = entryItem,
+                    onModeChanged = { active -> entryMode = active || entryItem != null },
+                    onDismiss = {
+                        entryItem = null
+                        entryMode = false
+                    },
+                    onSaved = {
+                        val editingExistingItem = entryItem != null
+                        entryItem = null
+                        if (editingExistingItem) entryMode = false
+                        ApiClient.clearResponseCache(context)
+                        invalidateRetainedList("stocktaking")
+                        reload++
+                    },
+                )
+            }
 
-            if (!entryMode) {
+            if (!entryMode || isCheckFinished) {
                 Spacer(Modifier.height(16.dp))
 
                 SectionHeader(
@@ -451,12 +499,13 @@ internal fun StocktakingDetailScreen(
                     val product = item.optJSONObject("product") ?: JSONObject()
                     val firstQty = nullableDouble(item, "firstCountQty")
                     val recountQty = nullableDouble(item, "recountQty")
-                    val canEditInitial = item.optBoolean("canEditInitial", false)
-                    val canEditRecount = item.optBoolean("canEditRecount", false)
-                    val canStartRecount = item.optBoolean("needsRecount", false) &&
+                    val canEditInitial = !isCheckFinished && item.optBoolean("canEditInitial", false)
+                    val canEditRecount = !isCheckFinished && item.optBoolean("canEditRecount", false)
+                    val canStartRecount = !isCheckFinished && item.optBoolean("needsRecount", false) &&
                         recountQty == null && item.optInt("id", 0) > 0
-                    val canEditLocation = item.optInt("id", 0) > 0 && item.optInt("reviewStatus", 0) != 1
-                    val isRecount = canEditRecount || canStartRecount
+                    val canEditLocation = !isCheckFinished && item.optInt("id", 0) > 0 &&
+                        item.optInt("reviewStatus", 0) != 1 && firstQty != null &&
+                        (!isStoreStaff || canEditInitial || canEditRecount)
                     val effectiveQty = recountQty ?: firstQty
                     val systemQty = if (recountQty != null) item.optDouble("recountSystemQty", item.optDouble("systemQty", 0.0)) else item.optDouble("systemQty", 0.0)
                     val diffQty = if (isStoreStaff) null else effectiveQty?.let { item.optDouble("difference", it - systemQty) }
@@ -466,6 +515,7 @@ internal fun StocktakingDetailScreen(
                         ?.takeIf { it.isNotBlank() && it != "null" }
                         ?: item.opt("retailPrice")?.toString()?.takeIf { it.isNotBlank() && it != "null" }
                     val actionLabel = when {
+                        isCheckFinished -> null
                         canEditRecount -> "修改复盘"
                         firstQty == null -> "录入初盘"
                         canStartRecount -> "录入复盘"
@@ -558,6 +608,7 @@ internal fun StocktakingDetailScreen(
                             } else {
                                 Text(
                                     text = when {
+                                        isCheckFinished -> "盘点已结束"
                                         item.optInt("reviewStatus", 0) == 2 -> "复核未通过"
                                         item.optInt("reviewStatus", 0) == 1 -> "已复核"
                                         else -> "待复核"
@@ -575,10 +626,57 @@ internal fun StocktakingDetailScreen(
                     onPrev = { if (itemPage > 1) itemPage-- },
                     onNext = { if (itemPage < itemPages) itemPage++ },
                 )
+
+                if (!isCheckFinished && !isStoreStaff) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { confirmFinish = true },
+                        enabled = !finishing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = FieldShape,
+                    ) {
+                        Text(if (finishing) "正在完成..." else "完成并结束本次盘点")
+                    }
+                }
             }
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (confirmFinish) {
+        AlertDialog(
+            onDismissRequest = { if (!finishing) confirmFinish = false },
+            title = { Text("完成盘点确认", fontWeight = FontWeight.Bold) },
+            text = { Text("确认后将封存本次盘点数据，是否继续？") },
+            confirmButton = {
+                Button(
+                    enabled = !finishing,
+                    onClick = {
+                        finishing = true
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { ApiClient.finishGoodsCheck(checkId) }
+                            }.onSuccess {
+                                finishing = false
+                                confirmFinish = false
+                                InteractionFeedback.success(context)
+                                ApiClient.clearResponseCache(context)
+                                invalidateRetainedList("stocktaking")
+                                reload++
+                            }.onFailure {
+                                finishing = false
+                                InteractionFeedback.error(context)
+                                Toast.makeText(context, it.message ?: "完成盘点失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                ) { Text(if (finishing) "提交中..." else "确认完成") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmFinish = false }, enabled = !finishing) { Text("取消") }
+            },
+        )
     }
 
 }
@@ -615,7 +713,8 @@ internal fun StocktakingEntryScreen(
             initialItem?.let {
                 val recount = nullableDouble(it, "recountQty")
                 val first = nullableDouble(it, "firstCountQty")
-                quantityText(if (it.optInt("checkStatus", 0) == 2) recount ?: first else first, "")
+                val preferRecount = it.optBoolean("canEditRecount", false) || it.optBoolean("needsRecount", false)
+                quantityText(if (preferRecount) recount ?: first else first, "")
             }.orEmpty(),
         )
     }
@@ -623,6 +722,7 @@ internal fun StocktakingEntryScreen(
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var lastSearchedTerm by remember { mutableStateOf("") }
+    var latestSearchId by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -650,22 +750,25 @@ internal fun StocktakingEntryScreen(
         if (term.length < 2) return
         if (!force && term == lastSearchedTerm && !loading) return
         lastSearchedTerm = term
+        val requestId = ++latestSearchId
         loading = true
         error = null
         runCatching {
             withContext(Dispatchers.IO) { ApiClient.searchGoodsCheckCandidates(checkId, term) }
         }.onSuccess { values ->
+            if (requestId != latestSearchId) return@onSuccess
             val result = (0 until values.length()).map { values.getJSONObject(it) }
             candidates = result
             val groups = candidateProductGroups(result)
             if (result.size == 1) {
-                selectedItem = result.first()
-                addingBatch = false
+                selectCandidate(result.first())
             } else {
                 selectedProductGroup = groups.singleOrNull()
             }
-        }.onFailure { error = it.message ?: "搜索商品失败" }
-        loading = false
+        }.onFailure {
+            if (requestId == latestSearchId) error = it.message ?: "搜索商品失败"
+        }
+        if (requestId == latestSearchId) loading = false
     }
 
     LaunchedEffect(keyword, selectedItem) {
@@ -706,7 +809,9 @@ internal fun StocktakingEntryScreen(
     val isEditingRecount = selectedItem?.optBoolean("canEditRecount", false) == true
     val selectedCheckItemId = selectedItem?.let { it.optInt("checkItemId", it.optInt("id", 0)) } ?: 0
     val hasCount = selectedItem?.let { nullableDouble(it, "firstCountQty") != null || nullableDouble(it, "recountQty") != null } == true
-    val locationOnly = !addingBatch && selectedCheckItemId > 0 && hasCount && !isEditingInitial && !isRecount
+    val canActorEditLocation = !isStoreStaff || isEditingInitial || isEditingRecount
+    val locationOnly = !addingBatch && selectedCheckItemId > 0 && hasCount && !isEditingInitial && !isRecount &&
+        (selectedItem?.optInt("reviewStatus", 0) != 1) && canActorEditLocation
     val product = selectedItem?.optJSONObject("product") ?: JSONObject()
 
     val entryBackHandlerEnabled = selectedItem != null || selectedProductGroup != null || keyword.isNotBlank() || candidates.isNotEmpty() || loading
@@ -1011,11 +1116,15 @@ internal fun StocktakingEntryScreen(
         }
 
         if (selectedItem != null) {
+            val parsedAmount = value.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
             Button(
                 onClick = {
                     val item = selectedItem ?: return@Button
-                    val amount = value.toDoubleOrNull()
-                    if (!locationOnly && amount == null) return@Button
+                    val amount = parsedAmount
+                    if (!locationOnly && amount == null) {
+                        error = "请输入大于等于0的有效数字"
+                        return@Button
+                    }
                     saving = true
                     error = null
                     scope.launch {
@@ -1023,6 +1132,7 @@ internal fun StocktakingEntryScreen(
                             withContext(Dispatchers.IO) {
                                 val checkItemId = item.optInt("checkItemId", item.optInt("id", 0))
                                 val systemLocation = if (addingBatch) "" else item.displayField("systemLocationName", item.displayField("locationName", ""))
+                                val systemLocCode = if (addingBatch) "" else item.displayField("systemLocationCode", item.displayField("locationCode", ""))
                                 if (locationOnly) {
                                     ApiClient.updateCheckItemLocation(
                                         checkId,
@@ -1043,6 +1153,7 @@ internal fun StocktakingEntryScreen(
                                             .also { payload -> if (isEditingInitial && !addingBatch) payload.put("itemId", checkItemId) }
                                             .put("productId", item.optInt("productId"))
                                             .put("batchNo", batchNo.trim())
+                                            .put("locationCode", systemLocCode)
                                             .put("locationName", systemLocation)
                                             .put("countLocationName", countLocation.trim())
                                             .put("firstCountQty", amount!!),
@@ -1068,7 +1179,7 @@ internal fun StocktakingEntryScreen(
                         saving = false
                     }
                 },
-                enabled = !saving && (locationOnly || value.toDoubleOrNull() != null),
+                enabled = !saving && (locationOnly || (parsedAmount != null && (!addingBatch || batchNo.isNotBlank()))),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = FieldShape,
             ) {
@@ -1151,12 +1262,12 @@ private fun goodsCheckStatus(status: Int): String = when (status) {
 
 private fun goodsCheckItemStatus(status: Int, reviewStatus: Int, difference: Double?, needsAdjustment: Boolean): String = when {
     reviewStatus == 2 -> "复核未通过"
+    needsAdjustment -> "需调整库存"
     reviewStatus == 0 && (status == 3 || status == 4) -> "复盘待复核"
     reviewStatus == 0 && status != 0 -> "待复核"
-    needsAdjustment && status == 4 -> "需调整库存"
     status == 2 -> "待复盘"
     status == 1 -> "待复核"
-    status == 3 -> "复盘待复核"
+    status == 3 -> "已确认"
     status == 5 -> "新增批号"
     status == 6 -> "已确认"
     difference == null -> "未盘"

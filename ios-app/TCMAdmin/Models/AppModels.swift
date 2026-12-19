@@ -264,6 +264,7 @@ public struct ProcessingPlanItem: Codable, Identifiable , Equatable {
     public let bagCount: Int?
     public let volumeMl: Int?
     public let pickupMethod: Int?
+    public let expressAddress: String?
     public let processDate: String?
     public let startDate: String?
     public let finishDate: String?
@@ -275,6 +276,8 @@ public struct ProcessingPlanItem: Codable, Identifiable , Equatable {
     public let paymentStatus: Int?
     public let notifyStatus: Int?
     public let notifyType: DictionaryItem?
+    public let currentStage: Int?
+    public let dispensingCompletedAt: String?
     
     public var isUrgent: Bool {
         if let u = rawIsUrgent { return u }
@@ -288,7 +291,7 @@ public struct ProcessingPlanItem: Codable, Identifiable , Equatable {
     public let store: StoreNested?
     
     enum CodingKeys: String, CodingKey {
-        case id, planCode, status, createdAt, delayDays, priority, isUrgent, batchNo, totalDose, prescriptionId, plans, bagCount, volumeMl, pickupMethod, processDate, startDate, finishDate, updatedAt, remark, processRemark, prescription, processType, package, store, usageMethod, scheduleType, paymentStatus, notifyStatus, notifyType
+        case id, planCode, status, createdAt, delayDays, priority, isUrgent, batchNo, totalDose, prescriptionId, plans, bagCount, volumeMl, pickupMethod, expressAddress, processDate, startDate, finishDate, updatedAt, remark, processRemark, prescription, processType, package, store, usageMethod, scheduleType, paymentStatus, notifyStatus, notifyType, currentStage, dispensingCompletedAt
     }
     
     public init(from decoder: Decoder) throws {
@@ -314,6 +317,7 @@ public struct ProcessingPlanItem: Codable, Identifiable , Equatable {
         self.bagCount = try? c.decodeIfPresent(Int.self, forKey: .bagCount)
         self.volumeMl = try? c.decodeIfPresent(Int.self, forKey: .volumeMl)
         self.pickupMethod = try? c.decodeIfPresent(Int.self, forKey: .pickupMethod)
+        self.expressAddress = try? c.decodeIfPresent(String.self, forKey: .expressAddress)
         self.processDate = try? c.decodeIfPresent(String.self, forKey: .processDate)
         self.startDate = try? c.decodeIfPresent(String.self, forKey: .startDate)
         self.finishDate = try? c.decodeIfPresent(String.self, forKey: .finishDate)
@@ -324,6 +328,8 @@ public struct ProcessingPlanItem: Codable, Identifiable , Equatable {
         self.paymentStatus = try? c.decodeIfPresent(Int.self, forKey: .paymentStatus)
         self.notifyStatus = try? c.decodeIfPresent(Int.self, forKey: .notifyStatus)
         self.notifyType = try? c.decodeIfPresent(DictionaryItem.self, forKey: .notifyType)
+        self.currentStage = try? c.decodeIfPresent(Int.self, forKey: .currentStage)
+        self.dispensingCompletedAt = try? c.decodeIfPresent(String.self, forKey: .dispensingCompletedAt)
         self.prescription = try? c.decodeIfPresent(PrescriptionNested.self, forKey: .prescription)
         self.processType = try? c.decodeIfPresent(ProcessTypeNested.self, forKey: .processType)
         self.package = try? c.decodeIfPresent(PackageNested.self, forKey: .package)
@@ -347,6 +353,7 @@ public struct ProcessingPlanItem: Codable, Identifiable , Equatable {
         try c.encodeIfPresent(bagCount, forKey: .bagCount)
         try c.encodeIfPresent(volumeMl, forKey: .volumeMl)
         try c.encodeIfPresent(pickupMethod, forKey: .pickupMethod)
+        try c.encodeIfPresent(expressAddress, forKey: .expressAddress)
         try c.encodeIfPresent(processDate, forKey: .processDate)
         try c.encodeIfPresent(startDate, forKey: .startDate)
         try c.encodeIfPresent(finishDate, forKey: .finishDate)
@@ -357,6 +364,8 @@ public struct ProcessingPlanItem: Codable, Identifiable , Equatable {
         try c.encodeIfPresent(paymentStatus, forKey: .paymentStatus)
         try c.encodeIfPresent(notifyStatus, forKey: .notifyStatus)
         try c.encodeIfPresent(notifyType, forKey: .notifyType)
+        try c.encodeIfPresent(currentStage, forKey: .currentStage)
+        try c.encodeIfPresent(dispensingCompletedAt, forKey: .dispensingCompletedAt)
         try c.encodeIfPresent(prescription, forKey: .prescription)
         try c.encodeIfPresent(processType, forKey: .processType)
         try c.encodeIfPresent(package, forKey: .package)
@@ -378,12 +387,35 @@ public struct ProcessingPlanItem: Codable, Identifiable , Equatable {
     public struct ProcessTypeNested: Codable , Equatable {
         public let id: Int?
         public let name: String?
+        public let code: String?
     }
     
     public struct PackageNested: Codable , Equatable {
         public let id: Int?
         public let code: String?
+        public let pickupCode: String?
         public let status: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case id, code, pickupCode, status
+        }
+
+        public init(id: Int? = nil, code: String? = nil, pickupCode: String? = nil, status: Int? = nil) {
+            self.id = id
+            self.pickupCode = pickupCode ?? code
+            self.code = code ?? pickupCode
+            self.status = status
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.id = try? c.decodeIfPresent(Int.self, forKey: .id)
+            let rawPickupCode = try? c.decodeIfPresent(String.self, forKey: .pickupCode)
+            let rawCode = try? c.decodeIfPresent(String.self, forKey: .code)
+            self.pickupCode = rawPickupCode ?? rawCode
+            self.code = rawCode ?? rawPickupCode
+            self.status = try? c.decodeIfPresent(Int.self, forKey: .status)
+        }
     }
     
     public struct StoreNested: Codable , Equatable {
@@ -430,6 +462,8 @@ public struct ProcessingStatsModel: Codable , Equatable {
     public let waitingNoticeCount: Int?
     public let tomorrowWaitingCount: Int?
     public let processingPlanTotalCount: Int?
+    public let pendingCount: Int?
+    public let pickedCount: Int?
     public let pickupWaitingCount: Int?
     public let pickupReceivedCount: Int?
 }
@@ -1079,6 +1113,13 @@ public struct E6RawItem: Codable, Identifiable , Equatable {
 }
 
 // MARK: - 盘点模型
+public struct StocktakingPaginationModel: Codable, Equatable {
+    public let page: Int?
+    public let pageSize: Int?
+    public let total: Int?
+    public let pages: Int?
+}
+
 public struct StocktakingModel: Codable, Identifiable, Equatable {
     public let id: Int
     public let checkName: String
@@ -1094,6 +1135,7 @@ public struct StocktakingModel: Codable, Identifiable, Equatable {
     public let createdBy: Int?
     public let items: [StocktakingItemModel]?
     public let summary: StocktakingSummaryModel?
+    public let pagination: StocktakingPaginationModel?
     
     public struct StoreNested: Codable, Equatable {
         public let name: String?
@@ -1115,7 +1157,7 @@ public struct StocktakingModel: Codable, Identifiable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, checkName, checkNo, checkType, status, storeId, store
         case totalCount, diffCount, checkedCount, createdAt, createdBy
-        case items, summary
+        case items, summary, pagination
     }
 
     public init(from decoder: Decoder) throws {
@@ -1140,6 +1182,7 @@ public struct StocktakingModel: Codable, Identifiable, Equatable {
         self.createdBy = try? c.decodeIfPresent(Int.self, forKey: .createdBy)
         self.items = try? c.decodeIfPresent([StocktakingItemModel].self, forKey: .items)
         self.summary = try? c.decodeIfPresent(StocktakingSummaryModel.self, forKey: .summary)
+        self.pagination = try? c.decodeIfPresent(StocktakingPaginationModel.self, forKey: .pagination)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1158,6 +1201,7 @@ public struct StocktakingModel: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(createdBy, forKey: .createdBy)
         try c.encodeIfPresent(items, forKey: .items)
         try c.encodeIfPresent(summary, forKey: .summary)
+        try c.encodeIfPresent(pagination, forKey: .pagination)
     }
 }
 
@@ -1181,12 +1225,18 @@ public struct StocktakingItemModel: Codable, Identifiable, Equatable {
     public let countLocationCode: String?
     public let countLocationName: String?
     public let systemQty: Double?
+    public let recountSystemQty: Double?
     public let firstCountQty: Double?
     public let recountQty: Double?
     public let diffQty: Double?
     public let difference: Double?
+    public let locationStatus: Int?
     public let checkStatus: Int?
     public let reviewStatus: Int?
+    public let needsAdjustment: Bool?
+    public let needsRecount: Bool?
+    public let canEditInitial: Bool?
+    public let canEditRecount: Bool?
     public let product: StocktakingProductNested?
     
     public struct StocktakingProductNested: Codable, Equatable {
@@ -1230,12 +1280,35 @@ public struct StocktakingItemModel: Codable, Identifiable, Equatable {
     public var productSpec: String { product?.specification ?? "-" }
     public var productUnit: String { product?.unit ?? "" }
     
-    public var displayDiff: Double {
+    public var activeSystemQty: Double? {
+        if recountQty != nil {
+            return recountSystemQty ?? systemQty
+        }
+        return systemQty
+    }
+
+    public var displayDiff: Double? {
         if let d = diffQty { return d }
         if let d = difference { return d }
-        if let r = recountQty { return r - (systemQty ?? 0) }
-        if let f = firstCountQty { return f - (systemQty ?? 0) }
-        return 0
+        guard let sys = activeSystemQty else { return nil }
+        if let r = recountQty { return r - sys }
+        if let f = firstCountQty { return f - sys }
+        return nil
+    }
+
+    public var statusLabel: String {
+        if reviewStatus == 2 { return "复核未通过" }
+        if needsAdjustment == true { return "需调整库存" }
+        switch checkStatus ?? 0 {
+        case 0: return "未盘"
+        case 1: return "待复核"
+        case 2: return reviewStatus == 1 ? "待复盘" : "待复核"
+        case 3: return reviewStatus == 1 ? "已确认" : "复盘待复核"
+        case 4: return "需调整库存"
+        case 5: return "新增批号"
+        case 6: return "已确认"
+        default: return "-"
+        }
     }
     
     enum CodingKeys: String, CodingKey {
@@ -1244,8 +1317,8 @@ public struct StocktakingItemModel: Codable, Identifiable, Equatable {
         case checkId, productId, batchNo, locationCode
         case systemLocationCode, systemLocationName
         case countLocationCode, countLocationName
-        case systemQty, firstCountQty, recountQty, diffQty, difference
-        case checkStatus, reviewStatus, product
+        case systemQty, recountSystemQty, firstCountQty, recountQty, diffQty, difference
+        case locationStatus, checkStatus, reviewStatus, needsAdjustment, needsRecount, canEditInitial, canEditRecount, product
     }
     
     public init(from decoder: Decoder) throws {
@@ -1279,12 +1352,18 @@ public struct StocktakingItemModel: Codable, Identifiable, Equatable {
         }
         
         self.systemQty = decodeDouble(.systemQty)
+        self.recountSystemQty = decodeDouble(.recountSystemQty)
         self.firstCountQty = decodeDouble(.firstCountQty)
         self.recountQty = decodeDouble(.recountQty)
         self.diffQty = decodeDouble(.diffQty) ?? decodeDouble(.difference)
         self.difference = decodeDouble(.difference)
+        self.locationStatus = try? c.decodeIfPresent(Int.self, forKey: .locationStatus)
         self.checkStatus = try? c.decodeIfPresent(Int.self, forKey: .checkStatus)
         self.reviewStatus = try? c.decodeIfPresent(Int.self, forKey: .reviewStatus)
+        self.needsAdjustment = try? c.decodeIfPresent(Bool.self, forKey: .needsAdjustment)
+        self.needsRecount = try? c.decodeIfPresent(Bool.self, forKey: .needsRecount)
+        self.canEditInitial = try? c.decodeIfPresent(Bool.self, forKey: .canEditInitial)
+        self.canEditRecount = try? c.decodeIfPresent(Bool.self, forKey: .canEditRecount)
         self.product = try? c.decodeIfPresent(StocktakingProductNested.self, forKey: .product)
     }
 
@@ -1300,18 +1379,25 @@ public struct StocktakingItemModel: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(countLocationCode, forKey: .countLocationCode)
         try c.encodeIfPresent(countLocationName, forKey: .countLocationName)
         try c.encodeIfPresent(systemQty, forKey: .systemQty)
+        try c.encodeIfPresent(recountSystemQty, forKey: .recountSystemQty)
         try c.encodeIfPresent(firstCountQty, forKey: .firstCountQty)
         try c.encodeIfPresent(recountQty, forKey: .recountQty)
         try c.encodeIfPresent(diffQty, forKey: .diffQty)
         try c.encodeIfPresent(difference, forKey: .difference)
+        try c.encodeIfPresent(locationStatus, forKey: .locationStatus)
         try c.encodeIfPresent(checkStatus, forKey: .checkStatus)
         try c.encodeIfPresent(reviewStatus, forKey: .reviewStatus)
+        try c.encodeIfPresent(needsAdjustment, forKey: .needsAdjustment)
+        try c.encodeIfPresent(needsRecount, forKey: .needsRecount)
+        try c.encodeIfPresent(canEditInitial, forKey: .canEditInitial)
+        try c.encodeIfPresent(canEditRecount, forKey: .canEditRecount)
         try c.encodeIfPresent(product, forKey: .product)
     }
 }
 
 public struct StocktakingCandidateModel: Codable, Identifiable, Equatable {
-    public let id: Int
+    public let id: String
+    public let rawId: Int
     public let productId: Int
     public let name: String
     public let productCode: String?
@@ -1320,12 +1406,27 @@ public struct StocktakingCandidateModel: Codable, Identifiable, Equatable {
     public let barcode: String?
     public let batchNo: String?
     public let locationCode: String?
+    public let systemLocationCode: String?
+    public let systemLocationName: String?
+    public let countLocationCode: String?
+    public let countLocationName: String?
     public let currentStock: Double?
+    public let checkItemId: Int?
+    public let firstCountQty: Double?
+    public let recountQty: Double?
+    public let checkStatus: Int?
+    public let reviewStatus: Int?
+    public let counted: Bool
+    public let needsRecount: Bool
+    public let canEditInitial: Bool
+    public let canEditRecount: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, productId, name, productCode, specification, unit, barcode, batchNo
-        case locationCode, locationName, countLocationName
+        case locationCode, locationName, systemLocationCode, systemLocationName, countLocationCode, countLocationName
         case currentStock, quantity, systemQty
+        case checkItemId, firstCountQty, recountQty, checkStatus, reviewStatus
+        case counted, needsRecount, canEditInitial, canEditRecount
         case product
     }
 
@@ -1347,8 +1448,7 @@ public struct StocktakingCandidateModel: Codable, Identifiable, Equatable {
             ?? (try? c.decodeIfPresent(Int.self, forKey: .id))
             ?? 0
         self.productId = pid
-
-        self.id = (try? c.decodeIfPresent(Int.self, forKey: .id)) ?? pid
+        self.rawId = (try? c.decodeIfPresent(Int.self, forKey: .id)) ?? pid
 
         self.name = (try? c.decodeIfPresent(String.self, forKey: .name))
             ?? nested?.name
@@ -1360,26 +1460,37 @@ public struct StocktakingCandidateModel: Codable, Identifiable, Equatable {
         self.barcode = (try? c.decodeIfPresent(String.self, forKey: .barcode)) ?? nested?.barcode
         self.batchNo = try? c.decodeIfPresent(String.self, forKey: .batchNo)
 
-        self.locationCode = (try? c.decodeIfPresent(String.self, forKey: .locationCode))
+        self.systemLocationCode = (try? c.decodeIfPresent(String.self, forKey: .systemLocationCode))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .locationCode))
+        self.systemLocationName = (try? c.decodeIfPresent(String.self, forKey: .systemLocationName))
             ?? (try? c.decodeIfPresent(String.self, forKey: .locationName))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .countLocationName))
+        self.countLocationCode = try? c.decodeIfPresent(String.self, forKey: .countLocationCode)
+        self.countLocationName = try? c.decodeIfPresent(String.self, forKey: .countLocationName)
+        self.locationCode = (try? c.decodeIfPresent(String.self, forKey: .locationCode)) ?? self.systemLocationCode
 
-        if let val = try? c.decodeIfPresent(Double.self, forKey: .currentStock) {
-            self.currentStock = val
-        } else if let val = try? c.decodeIfPresent(Double.self, forKey: .quantity) {
-            self.currentStock = val
-        } else if let val = try? c.decodeIfPresent(Double.self, forKey: .systemQty) {
-            self.currentStock = val
-        } else if let s = try? c.decodeIfPresent(String.self, forKey: .quantity), let val = Double(s) {
-            self.currentStock = val
-        } else {
-            self.currentStock = nil
+        func decodeOptDouble(_ key: CodingKeys) -> Double? {
+            if let val = try? c.decodeIfPresent(Double.self, forKey: key) { return val }
+            if let val = try? c.decodeIfPresent(Int.self, forKey: key) { return Double(val) }
+            if let s = try? c.decodeIfPresent(String.self, forKey: key), let val = Double(s) { return val }
+            return nil
         }
+
+        self.currentStock = decodeOptDouble(.currentStock) ?? decodeOptDouble(.quantity) ?? decodeOptDouble(.systemQty)
+        self.checkItemId = try? c.decodeIfPresent(Int.self, forKey: .checkItemId)
+        self.firstCountQty = decodeOptDouble(.firstCountQty)
+        self.recountQty = decodeOptDouble(.recountQty)
+        self.checkStatus = try? c.decodeIfPresent(Int.self, forKey: .checkStatus)
+        self.reviewStatus = try? c.decodeIfPresent(Int.self, forKey: .reviewStatus)
+        self.counted = (try? c.decodeIfPresent(Bool.self, forKey: .counted)) ?? false
+        self.needsRecount = (try? c.decodeIfPresent(Bool.self, forKey: .needsRecount)) ?? false
+        self.canEditInitial = (try? c.decodeIfPresent(Bool.self, forKey: .canEditInitial)) ?? false
+        self.canEditRecount = (try? c.decodeIfPresent(Bool.self, forKey: .canEditRecount)) ?? false
+        self.id = "\(self.rawId)|\(pid)|\(self.batchNo ?? "")|\(self.systemLocationName ?? "")|\(self.checkItemId ?? 0)"
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
+        try c.encode(rawId, forKey: .id)
         try c.encode(productId, forKey: .productId)
         try c.encode(name, forKey: .name)
         try c.encodeIfPresent(productCode, forKey: .productCode)
@@ -1388,7 +1499,34 @@ public struct StocktakingCandidateModel: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(barcode, forKey: .barcode)
         try c.encodeIfPresent(batchNo, forKey: .batchNo)
         try c.encodeIfPresent(locationCode, forKey: .locationCode)
+        try c.encodeIfPresent(systemLocationCode, forKey: .systemLocationCode)
+        try c.encodeIfPresent(systemLocationName, forKey: .systemLocationName)
+        try c.encodeIfPresent(countLocationCode, forKey: .countLocationCode)
+        try c.encodeIfPresent(countLocationName, forKey: .countLocationName)
         try c.encodeIfPresent(currentStock, forKey: .currentStock)
+        try c.encodeIfPresent(checkItemId, forKey: .checkItemId)
+        try c.encodeIfPresent(firstCountQty, forKey: .firstCountQty)
+        try c.encodeIfPresent(recountQty, forKey: .recountQty)
+        try c.encodeIfPresent(checkStatus, forKey: .checkStatus)
+        try c.encodeIfPresent(reviewStatus, forKey: .reviewStatus)
+        try c.encode(counted, forKey: .counted)
+        try c.encode(needsRecount, forKey: .needsRecount)
+        try c.encode(canEditInitial, forKey: .canEditInitial)
+        try c.encode(canEditRecount, forKey: .canEditRecount)
+    }
+
+    public var displayLocation: String {
+        let countName = countLocationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let countCode = countLocationCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !countName.isEmpty {
+            return countCode.isEmpty ? countName : "\(countCode)-\(countName)"
+        }
+        let sysName = systemLocationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sysCode = systemLocationCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !sysName.isEmpty {
+            return sysCode.isEmpty ? sysName : "\(sysCode)-\(sysName)"
+        }
+        return locationCode?.isEmpty == false ? locationCode! : "-"
     }
 }
 
@@ -1826,6 +1964,47 @@ public struct EquipmentUsageModel: Codable , Equatable {
     public let processingPlanId: Int?
     public let planCode: String?
     public let patientName: String?
+
+    private struct NestedPrescription: Codable {
+        let customerName: String?
+    }
+
+    private struct NestedPlan: Codable {
+        let id: Int?
+        let planCode: String?
+        let customerName: String?
+        let prescription: NestedPrescription?
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, processingPlanId, planCode, patientName, processingPlan
+    }
+
+    public init(id: Int? = nil, processingPlanId: Int? = nil, planCode: String? = nil, patientName: String? = nil) {
+        self.id = id
+        self.processingPlanId = processingPlanId
+        self.planCode = planCode
+        self.patientName = patientName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try? c.decodeIfPresent(Int.self, forKey: .id)
+        let nestedPlan = try? c.decodeIfPresent(NestedPlan.self, forKey: .processingPlan)
+        self.processingPlanId = (try? c.decodeIfPresent(Int.self, forKey: .processingPlanId)) ?? nestedPlan?.id
+        self.planCode = (try? c.decodeIfPresent(String.self, forKey: .planCode)) ?? nestedPlan?.planCode
+        self.patientName = (try? c.decodeIfPresent(String.self, forKey: .patientName))
+            ?? nestedPlan?.prescription?.customerName
+            ?? nestedPlan?.customerName
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(id, forKey: .id)
+        try c.encodeIfPresent(processingPlanId, forKey: .processingPlanId)
+        try c.encodeIfPresent(planCode, forKey: .planCode)
+        try c.encodeIfPresent(patientName, forKey: .patientName)
+    }
 }
 
 // MARK: - 基础字典模型
@@ -1961,6 +2140,8 @@ public struct WorkflowDetailModel: Codable , Equatable {
     public let startDate: String?
     public let processDate: String?
     public let dispensingCompletedAt: String?
+    public let remark: String?
+    public let processRemark: String?
     public let prescription: PrescriptionItem?
     public let processType: ProcessTypeItem?
     public let package: PackageModel?
@@ -1972,7 +2153,7 @@ public struct WorkflowDetailModel: Codable , Equatable {
         case id, planCode, customerName, customerPhone, batchNo, totalDose, plans
         case bagCount, volumeMl, status, currentStage, isDecoction
         case canCompleteWorkflow, canFinalizeWorkflow, packageCreated, pickupCode, pickupMethod
-        case startDate, processDate, dispensingCompletedAt, prescription, processType, package
+        case startDate, processDate, dispensingCompletedAt, remark, processRemark, prescription, processType, package
         case equipmentUsages, photos, workflowExceptions
     }
     
@@ -1998,6 +2179,8 @@ public struct WorkflowDetailModel: Codable , Equatable {
         self.startDate = try? c.decodeIfPresent(String.self, forKey: .startDate)
         self.processDate = try? c.decodeIfPresent(String.self, forKey: .processDate)
         self.dispensingCompletedAt = try? c.decodeIfPresent(String.self, forKey: .dispensingCompletedAt)
+        self.remark = try? c.decodeIfPresent(String.self, forKey: .remark)
+        self.processRemark = try? c.decodeIfPresent(String.self, forKey: .processRemark)
         self.prescription = try? c.decodeIfPresent(PrescriptionItem.self, forKey: .prescription)
         self.processType = try? c.decodeIfPresent(ProcessTypeItem.self, forKey: .processType)
         self.package = try? c.decodeIfPresent(PackageModel.self, forKey: .package)
@@ -2063,6 +2246,8 @@ extension DateFormatter {
     static let yyyyMMdd: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
         return formatter
     }()
 }

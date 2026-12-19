@@ -85,7 +85,7 @@ function detailItemStatus(row) {
   return { text: '已盘', theme: 'primary' };
 }
 
-function decorateDetailItem(row) {
+function decorateDetailItem(row, rowIndex = 0, isStoreStaff = false) {
   const product = row.product || {};
   const firstQty = row.firstCountQty === null || row.firstCountQty === undefined ? null : Number(row.firstCountQty);
   const recountQty = row.recountQty === null || row.recountQty === undefined ? null : Number(row.recountQty);
@@ -99,7 +99,7 @@ function decorateDetailItem(row) {
   const canEditRecount = Boolean(row.canEditRecount);
   const itemId = Number(row.id || row.checkItemId || 0);
   const canStartRecount = Boolean(row.needsRecount) && recountQty === null && itemId > 0;
-  const canEditLocation = itemId > 0 && Number(row.reviewStatus || 0) !== 1;
+  const canEditLocation = itemId > 0 && firstQty !== null && Number(row.reviewStatus || 0) !== 1 && (!isStoreStaff || canEditInitial || canEditRecount);
 
   let actionLabel = '';
   let actionMode = '';
@@ -127,6 +127,7 @@ function decorateDetailItem(row) {
 
   return {
     ...row,
+    _rowKey: itemId > 0 ? `item_${itemId}` : `miss_${row.productId}_${row.batchNo || ''}_${row.systemLocationName || rowIndex}`,
     checkItemId: itemId,
     product,
     retailPriceText: retailPrice === null || retailPrice === undefined || retailPrice === '' ? '' : Number(retailPrice).toFixed(2),
@@ -149,15 +150,17 @@ function decorateDetailItem(row) {
   };
 }
 
-function decorateInventory(row) {
+function decorateInventory(row, isStoreStaff = false) {
   const firstCountQty = row.firstCountQty === null || row.firstCountQty === undefined ? null : Number(row.firstCountQty);
   const recountQty = row.recountQty === null || row.recountQty === undefined ? null : Number(row.recountQty);
   const systemQty = recountQty === null
     ? Number(row.systemQty ?? row.quantity ?? 0)
     : Number(row.recountSystemQty ?? row.quantity ?? 0);
   const effectiveCountQty = recountQty === null ? firstCountQty : recountQty;
-  const difference = effectiveCountQty === null ? null : effectiveCountQty - systemQty;
-  const canEditLocation = Boolean(row.checkItemId) && Number(row.reviewStatus || 0) !== 1;
+  const difference = isStoreStaff || effectiveCountQty === null
+    ? null
+    : (row.difference !== undefined && row.difference !== null ? Number(row.difference) : Math.round((effectiveCountQty - systemQty) * 1000) / 1000);
+  const canEditLocation = Boolean(row.checkItemId) && firstCountQty !== null && Number(row.reviewStatus || 0) !== 1 && (!isStoreStaff || Boolean(row.canEditInitial) || Boolean(row.canEditRecount));
   return {
     ...row,
     canEditLocation,
@@ -188,10 +191,21 @@ function candidateProducts(rows) {
   return [...products.values()];
 }
 
-function filterCandidateRows(rows, filter) {
+function filterCandidateRows(rows, filter, isStoreStaff = false, actorId = null) {
   if (filter === 'missing') return rows.filter((row) => !row.manualBatch && !row.counted);
+  if (filter === 'counted') return rows.filter((row) => !row.manualBatch && row.counted);
   if (filter === 'recount') return rows.filter((row) => !row.manualBatch && row.needsRecount && row.checkItemId);
-  if (filter === 'mine') return rows.filter((row) => !row.manualBatch && row.counted);
+  if (filter === 'adjustment') {
+    return rows.filter((row) => !row.manualBatch && (isStoreStaff
+      ? (Number(row.locationStatus || 0) === 1 || Number(row.checkStatus) === 4 || Number(row.checkStatus) === 5)
+      : Boolean(row.needsAdjustment)));
+  }
+  if (filter === 'mine') {
+    if (!isStoreStaff && actorId) {
+      return rows.filter((row) => !row.manualBatch && (Number(row.firstCountedBy) === Number(actorId) || Number(row.recountedBy) === Number(actorId)));
+    }
+    return rows.filter((row) => !row.manualBatch && row.counted);
+  }
   return rows;
 }
 
@@ -209,6 +223,8 @@ Page({
     storeId: '',
     stores: [],
     locations: [],
+    locationOptions: [{ code: '', name: '', displayLabel: '默认使用系统货位' }],
+    locationPickerIndex: 0,
     createStoreIndex: 0,
     createStoreId: null,
     createStoreName: '请选择门店',
@@ -247,6 +263,8 @@ Page({
       locationCode: '',
       locationName: '',
       origLocationCode: '',
+      origSystemLocationCode: '',
+      origSystemLocationName: '',
       systemQty: '0',
       countQty: '',
       editing: false,
@@ -303,6 +321,7 @@ Page({
     const isStoreStaff = Number(user.role) === 3;
     const savedStoreId = isSuperAdmin ? getGlobalStoreId() : '';
     this.setData({
+      userId: user.id || null,
       isSuperAdmin,
       isStoreStaff,
       ...(isSuperAdmin ? { storeId: savedStoreId } : {})
@@ -311,7 +330,9 @@ Page({
       const data = await getStores({ page: 1, pageSize: 100, status: 1 });
       this.setData({ stores: data?.list || [] });
     }
-    await this.loadChecks();
+    if (!this.data.selectedCheck) {
+      await this.loadChecks();
+    }
     if (this.data.initialCheckId && !this.data.selectedCheck) {
       await this.openCheckById(this.data.initialCheckId);
     }
@@ -325,8 +346,12 @@ Page({
         candidateFilter: filterIndex >= 0 ? this.data.initialCandidateFilter : ''
       });
       await this.searchCandidates(true, true);
-    } else if (this.data.selectedCheck && !this.data.selectedProduct && !this.data.keyword.trim()) {
-      await this.loadDetailItems(this.data.detailPage);
+    } else if (this.data.selectedCheck && !this.data.selectedProduct) {
+      if (this.data.keyword.trim()) {
+        await this.searchCandidates(false, true);
+      } else {
+        await this.loadDetailItems(this.data.detailPage);
+      }
     }
   },
 
@@ -339,20 +364,23 @@ Page({
     const storeId = e.detail.storeId || '';
     if (storeId !== String(this.data.storeId || '')) {
       this.setData({ storeId });
-      this.loadChecks();
+      if (!this.data.selectedCheck) this.loadChecks();
     }
   },
 
   async loadChecks() {
     this.setData({ checksLoading: true });
     try {
-      const params = { page: 1, pageSize: 50 };
-      if (this.data.isSuperAdmin && this.data.storeId) params.storeId = this.data.storeId;
-      const data = await getGoodsChecks(params);
-      const checks = (data?.list || [])
-        .filter((item) => Number(item.status) !== 2)
+      const base = { page: 1, pageSize: 100 };
+      if (this.data.isSuperAdmin && this.data.storeId) base.storeId = this.data.storeId;
+      const [pendingRes, ongoingRes] = await Promise.all([
+        getGoodsChecks({ ...base, status: 0 }),
+        getGoodsChecks({ ...base, status: 1 })
+      ]);
+      const merged = [...(ongoingRes?.list || []), ...(pendingRes?.list || [])]
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
         .map(decorateCheck);
-      this.setData({ checks });
+      this.setData({ checks: merged });
     } finally {
       this.setData({ checksLoading: false });
     }
@@ -366,9 +394,17 @@ Page({
     });
   },
 
-  openCheckById(checkId) {
-    const selectedCheck = this.data.checks.find((item) => Number(item.id) === Number(checkId));
-    if (!selectedCheck) return Promise.resolve();
+  async openCheckById(checkId) {
+    let selectedCheck = this.data.checks.find((item) => Number(item.id) === Number(checkId));
+    if (!selectedCheck) {
+      try {
+        const fetched = await getGoodsCheckDetail(checkId, { items: 0 });
+        if (fetched?.id) selectedCheck = decorateCheck(fetched);
+      } catch {
+        return;
+      }
+    }
+    if (!selectedCheck) return;
     this.loadLocations(selectedCheck.storeId);
     return new Promise((resolve) => this.setData({
       selectedCheck,
@@ -401,11 +437,15 @@ Page({
         status: this.data.detailStatusFilter || ''
       });
       const pagination = data?.pagination || {};
+      const detailPages = Math.max(1, pagination.pages || 1);
+      if (page > detailPages) {
+        return await this.loadDetailItems(detailPages);
+      }
       this.setData({
         detailPage: page,
-        detailPages: Math.max(1, pagination.pages || 1),
+        detailPages,
         detailTotal: pagination.total || 0,
-        detailItems: (data?.items || []).map(decorateDetailItem)
+        detailItems: (data?.items || []).map((row, idx) => decorateDetailItem(row, idx, this.data.isStoreStaff))
       });
     } finally {
       this.setData({ detailLoading: false });
@@ -425,7 +465,11 @@ Page({
   async loadLocations(storeId) {
     try {
       const data = await getE6PharmacyLocations({ storeId });
-      this.setData({ locations: (data || []).map((loc) => ({ ...loc, displayLabel: `${loc.code}-${loc.name}` })) });
+      const locations = (data || []).map((loc) => ({ ...loc, displayLabel: `${loc.code}-${loc.name}` }));
+      this.setData({
+        locations,
+        locationOptions: [{ code: '', name: '', displayLabel: '默认使用系统货位' }, ...locations],
+      });
     } catch (err) {
       console.error('Failed to load locations', err);
     }
@@ -506,6 +550,7 @@ Page({
       if (!keyword.trim()) {
         candidateRequestId += 1;
         this.setData({ candidateSearched: false, candidates: [], candidateProducts: [], selectedProduct: null, selectedInventories: [] });
+        if (this.data.selectedCheck) this.loadDetailItems(1);
         return;
       }
       if (!canSearchKeyword(keyword)) {
@@ -525,7 +570,7 @@ Page({
     this.setData({
       detailStatusFilter: nextFilter,
       candidateFilterIndex: nextFilter ? idx : 0,
-      candidateFilter: ['missing', 'recount', 'mine'].includes(nextFilter) ? nextFilter : ''
+      candidateFilter: ['counted', 'missing', 'recount', 'mine', 'adjustment'].includes(nextFilter) ? nextFilter : ''
     }, () => {
       if (this.data.keyword.trim()) {
         this.searchCandidates(false, true);
@@ -554,12 +599,12 @@ Page({
     const requestId = ++candidateRequestId;
     this.setData({ candidateLoading: true, candidateSearched: true, candidates: [], candidateProducts: [], selectedProduct: null, selectedInventories: [] });
     try {
-      const mineParams = filter === 'mine'
-        ? (this.data.isStoreStaff ? { myCounted: 1 } : { countedOnly: 1 })
+      const mineParams = filter === 'mine' && this.data.isStoreStaff
+        ? { myCounted: 1 }
         : {};
       const rawCandidates = await getGoodsCheckCandidates(this.data.selectedCheck.id, { keyword, ...mineParams });
       if (requestId !== candidateRequestId) return;
-      const candidates = filterCandidateRows(rawCandidates || [], filter);
+      const candidates = filterCandidateRows(rawCandidates || [], filter, this.data.isStoreStaff, this.data.userId);
       const products = candidateProducts(candidates || []);
       const exactMatches = products.filter((item) =>
         String(item.productCode || '').trim() === keyword || String(item.barcode || '').trim() === keyword
@@ -574,7 +619,9 @@ Page({
         candidateSearched: !shouldShowInventories,
         selectedProduct,
         selectedInventories: shouldShowInventories
-          ? (candidates || []).filter((item) => Number(item.productId) === Number(selectedProduct.id) && !item.manualBatch).map(decorateInventory)
+          ? (candidates || [])
+            .filter((item) => Number(item.productId) === Number(selectedProduct.id) && !item.manualBatch)
+            .map((row) => decorateInventory(row, this.data.isStoreStaff))
           : []
       });
     } finally {
@@ -609,12 +656,14 @@ Page({
   },
 
   openDetailCount(e) {
+    if (Number(this.data.selectedCheck?.status) === 2) return wx.showToast({ title: '盘点单已完成', icon: 'none' });
     const row = this.data.detailItems[Number(e.currentTarget.dataset.index)];
     if (!row || !row.actionMode) return;
     this.openCountDialog(row, row.actionMode);
   },
 
   openCount(e) {
+    if (Number(this.data.selectedCheck?.status) === 2) return wx.showToast({ title: '盘点单已完成', icon: 'none' });
     if (this.data.isStoreStaff && !this.data.selectedCheck) return;
     const row = this.data.selectedInventories[Number(e.currentTarget.dataset.index)];
     if (!row) return;
@@ -642,11 +691,17 @@ Page({
     const countQty = (isEditingInitial || isEditingRecount)
       ? numberText(mode === 'recount' ? row.recountQty : row.firstCountQty)
       : defaultQty;
-    const locCode = row.countLocationCode || row.systemLocationCode || row.locationCode || '';
-    const locName = row.countLocationName || row.systemLocationName || row.locationName || '';
+    const sysLocCode = row.systemLocationCode || row.locationCode || '';
+    const sysLocName = row.systemLocationName || row.locationName || '';
+    const locCode = row.countLocationCode || '';
+    const locName = row.countLocationName || '';
+    const matchedIdx = locCode
+      ? this.data.locationOptions.findIndex((opt) => String(opt.code) === String(locCode))
+      : 0;
 
     this.setData({
       countVisible: true,
+      locationPickerIndex: matchedIdx >= 0 ? matchedIdx : 0,
       countForm: {
         mode,
         itemId: row.checkItemId || row.id || null,
@@ -655,6 +710,8 @@ Page({
         locationCode: locCode,
         locationName: locName,
         origLocationCode: locCode,
+        origSystemLocationCode: sysLocCode,
+        origSystemLocationName: sysLocName,
         systemQty: numberText(systemQty),
         countQty: countQty === '-' ? '' : countQty,
         editing: isEditingInitial || isEditingRecount,
@@ -664,10 +721,12 @@ Page({
   },
 
   openManualCount() {
+    if (Number(this.data.selectedCheck?.status) === 2) return wx.showToast({ title: '盘点单已完成', icon: 'none' });
     const product = this.data.selectedProduct;
     if (!product) return;
     this.setData({
       countVisible: true,
+      locationPickerIndex: 0,
       countForm: {
         mode: 'initial',
         itemId: null,
@@ -676,6 +735,8 @@ Page({
         locationCode: '',
         locationName: '',
         origLocationCode: '',
+        origSystemLocationCode: '',
+        origSystemLocationName: '',
         systemQty: '0',
         countQty: '',
         editing: false,
@@ -691,11 +752,13 @@ Page({
   noop() {},
 
   onLocationChange(e) {
-    const loc = this.data.locations[Number(e.detail.value)];
+    const idx = Number(e.detail.value);
+    const loc = this.data.locationOptions[idx];
     if (loc) {
       this.setData({
-        'countForm.locationCode': loc.code,
-        'countForm.locationName': loc.name
+        locationPickerIndex: idx,
+        'countForm.locationCode': loc.code || '',
+        'countForm.locationName': loc.name || ''
       });
     }
   },
@@ -732,21 +795,20 @@ Page({
       if (form.mode === 'recount') {
         await recountGoodsCheckItem(form.itemId, {
           recountQty: Number(form.countQty),
-          ...(form.locationName ? { countLocationName: form.locationName } : {})
+          countLocationCode: form.locationCode || '',
+          countLocationName: form.locationName || ''
         });
-        if (form.locationCode !== form.origLocationCode) {
-          await updateGoodsCheckLocation(form.itemId, {
-            countLocationCode: form.locationCode || '',
-            countLocationName: form.locationName || ''
-          });
-        }
       } else {
         await addInitialGoodsCheckCount(this.data.selectedCheck.id, {
           ...(form.editing ? { itemId: form.itemId } : {}),
           productId: form.product.id,
-          batchNo: form.batchNo,
-          ...(form.locationCode ? { countLocationCode: form.locationCode } : {}),
-          ...(form.locationName ? { countLocationName: form.locationName } : {}),
+          batchNo: form.batchNo.trim(),
+          ...(!form.editing && !form.manualBatch ? {
+            locationCode: form.origSystemLocationCode || '',
+            locationName: form.origSystemLocationName || ''
+          } : {}),
+          countLocationCode: form.locationCode || '',
+          countLocationName: form.locationName || '',
           firstCountQty: Number(form.countQty)
         });
       }
