@@ -19,6 +19,15 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class AdminSession(val token: String, val user: JSONObject)
 
@@ -268,7 +277,6 @@ object ApiClient {
             route.startsWith("/admin/prescriptions/") ||
                 route.startsWith("/admin/processing-plans/") ||
                 route.startsWith("/admin/packages/") ||
-                route.startsWith("/admin/yd-goods-check/") ||
                 route.startsWith("/admin/store-transfers/") ||
                 route.startsWith("/admin/herb-locations/") ||
                 route.startsWith("/admin/e6/imports/") -> DETAIL_CACHE_TTL
@@ -650,7 +658,14 @@ object ApiClient {
     suspend fun updatePlan(id: Int, payload: JSONObject): JSONObject = updateProcessingPlan(id, payload)
     suspend fun cancelPlan(id: Int, reason: String = ""): JSONObject = transitionPlan(id, 5)
     suspend fun generatePlanPackage(id: Int, payload: JSONObject = JSONObject()): JSONObject = generatePackage(id, payload)
-    suspend fun delayPlan(planId: Int, days: Int): JSONObject = delayPlan(planId, JSONObject().put("days", days))
+    suspend fun delayPlan(planId: Int, days: Int): JSONObject {
+        val processDate = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(days.toLong()).toString()
+        val payload = JSONObject()
+            .put("scheduleType", 1)
+            .put("processDate", processDate)
+            .put("days", days)
+        return delayPlan(planId, payload)
+    }
     suspend fun createProcessingPlan(payload: JSONObject): JSONObject = request("/admin/processing-plans", "POST", payload).getJSONObject("data")
     suspend fun updateProcessingPlan(id: Int, payload: JSONObject): JSONObject = request("/admin/processing-plans/$id", "PUT", payload).getJSONObject("data")
     suspend fun deleteProcessingPlan(id: Int): JSONObject = request("/admin/processing-plans/$id", "DELETE").getJSONObject("data")
@@ -918,10 +933,7 @@ object ApiClient {
         val route = path.substringBefore('?')
         val isProcessingSubResource = route.contains("/equipment-usages") || route.contains("/photos") || route.endsWith("/dispensing-complete")
         val prefixesToInvalidate = when {
-            isProcessingSubResource -> {
-                val planId = Regex("/admin/processing-plans/(\\d+)").find(route)?.groupValues?.get(1)
-                if (planId != null) listOf("/admin/processing-plans/$planId") else emptyList()
-            }
+            isProcessingSubResource -> listOf("/admin/processing-plans", "/admin/stats")
             route.startsWith("/admin/prescriptions") -> listOf("/admin/prescriptions", "/admin/processing-plans", "/admin/stats")
             route.startsWith("/admin/processing-plans") -> listOf("/admin/processing-plans", "/admin/packages", "/admin/stats")
             route.startsWith("/admin/packages") -> listOf("/admin/packages", "/admin/processing-plans", "/admin/stats")
@@ -1122,7 +1134,7 @@ object ApiClient {
                 .build()
                 
             val s3Attempt = try {
-                Result.success(uploadClient.newCall(s3Request).execute())
+                Result.success(uploadClient.newCall(s3Request).awaitResponse())
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -1147,6 +1159,9 @@ object ApiClient {
                     request(backendPath, "POST", notifyPayload)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
+                } catch (apiEx: ApiException) {
+                    if (apiEx.code in 400..499) throw apiEx
+                    null
                 } catch (_: Throwable) {
                     null
                 }
@@ -1178,7 +1193,7 @@ object ApiClient {
             
         applyAuthorizationHeader(requestBuilder)
         
-        uploadClient.newCall(requestBuilder.build()).execute().use { response ->
+        uploadClient.newCall(requestBuilder.build()).awaitResponse().use { response ->
             val responseBodyString = response.body?.string().orEmpty()
             val json = runCatching { JSONObject(responseBodyString) }.getOrElse {
                 val msg = if (response.code == 413) "文件过大，超出服务器限制 (413)" else "服务器响应格式错误"
@@ -1201,14 +1216,15 @@ object ApiClient {
 
     suspend fun processingEquipmentByScan(keyword: String): JSONObject? {
         val trimmed = keyword.trim()
+        val storeQuery = StoreScope.selectedStoreId.value?.let { "&storeId=$it" }.orEmpty()
         val query = java.net.URLEncoder.encode(trimmed, "UTF-8")
-        val res = runCatching { request("/admin/processing-equipment?keyword=$query&page=1&pageSize=1") }.getOrNull()
+        val res = runCatching { request("/admin/processing-equipment?keyword=$query&page=1&pageSize=1$storeQuery") }.getOrNull()
         val match = res?.optJSONObject("data")?.optJSONArray("list")?.optJSONObject(0)
         if (match != null) return match
         if (trimmed.startsWith("TCM:EQUIPMENT:1:")) {
             val token = trimmed.removePrefix("TCM:EQUIPMENT:1:").trim()
             val tokenQuery = java.net.URLEncoder.encode(token, "UTF-8")
-            val tokenRes = runCatching { request("/admin/processing-equipment?keyword=$tokenQuery&page=1&pageSize=1") }.getOrNull()
+            val tokenRes = runCatching { request("/admin/processing-equipment?keyword=$tokenQuery&page=1&pageSize=1$storeQuery") }.getOrNull()
             return tokenRes?.optJSONObject("data")?.optJSONArray("list")?.optJSONObject(0)
         }
         return null
@@ -1249,7 +1265,7 @@ object ApiClient {
             else -> requestBuilder.method(method, requestBody)
         }
 
-        client.newCall(requestBuilder.build()).execute().use { response ->
+        client.newCall(requestBuilder.build()).awaitResponse().use { response ->
             val responseBodyString = response.body?.string().orEmpty()
             
             // Handle 204 No Content specifically to avoid JSON parse errors (like /admin/device-tokens)
@@ -1262,7 +1278,8 @@ object ApiClient {
             if (response.code == 401) {
                 handleUnauthorized(response.request.header("Authorization")?.removePrefix("Bearer "))
             }
-            if (json.optInt("code", -1) != 0) throw ApiException(json.optString("message", "请求失败: ${response.code}"), json.optInt("code", -1), json.optJSONObject("data"))
+            val errData = json.optJSONObject("data") ?: json.optJSONObject("occupyingPlan")?.let { JSONObject().put("occupyingPlan", it) }
+            if (json.optInt("code", -1) != 0) throw ApiException(json.optString("message", "请求失败: ${response.code}"), json.optInt("code", -1), errData)
             if (normalizedMethod != "GET") invalidateCacheForMutation(path)
             else if (cacheTtl != null) cacheResponse(path, json.toString())
             json
@@ -1325,7 +1342,7 @@ object ApiClient {
             .url(currentBaseUrl + path)
             .header("Accept", "image/*")
         applyAuthorizationHeader(requestBuilder)
-        client.newCall(requestBuilder.get().build()).execute().use { response ->
+        client.newCall(requestBuilder.get().build()).awaitResponse().use { response ->
             if (!response.isSuccessful) {
                 val message = response.body?.string().orEmpty()
                 val json = runCatching { JSONObject(message) }.getOrNull()
@@ -1333,5 +1350,24 @@ object ApiClient {
             }
             response.body?.bytes() ?: throw IllegalStateException("照片内容为空")
         }
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!continuation.isCancelled) {
+                    continuation.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (continuation.isCancelled) {
+                    response.close()
+                } else {
+                    continuation.resume(response)
+                }
+            }
+        })
     }
 }

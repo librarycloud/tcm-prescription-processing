@@ -14,9 +14,13 @@ import com.tcm.admin.data.paging.ProcessingPlansPagingSource
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,10 +43,13 @@ internal class ProcessingViewModel @Inject constructor(
     val pickupKeyword = MutableStateFlow("")
 
     val stats = MutableStateFlow<JSONObject?>(null)
+    private var statsJob: Job? = null
 
-    @OptIn(ExperimentalCoroutinesApi::class)
+    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val plansFlow: Flow<PagingData<JSONObject>> = combine(
-        activeView, plansKeyword, StoreScope.selectedStoreId
+        activeView,
+        plansKeyword.debounce { if (it.isBlank()) 0L else 300L }.distinctUntilChanged(),
+        StoreScope.selectedStoreId,
     ) { v, k, s ->
         ProcessingPlanFilterParams(v, k, s)
     }.flatMapLatest { params ->
@@ -53,9 +60,11 @@ internal class ProcessingViewModel @Inject constructor(
         }.flow
     }.cachedIn(viewModelScope)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
+    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val pickupFlow: Flow<PagingData<PackageItem>> = combine(
-        pickupStatus, pickupKeyword, StoreScope.selectedStoreId
+        pickupStatus,
+        pickupKeyword.debounce { if (it.isBlank()) 0L else 300L }.distinctUntilChanged(),
+        StoreScope.selectedStoreId,
     ) { s, k, st ->
         ProcessingPickupFilterParams(s, k, st)
     }.flatMapLatest { params ->
@@ -67,7 +76,8 @@ internal class ProcessingViewModel @Inject constructor(
     }.cachedIn(viewModelScope)
 
     fun refreshStats(storeId: Int?) {
-        viewModelScope.launch {
+        statsJob?.cancel()
+        statsJob = viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) { apiClient.processingStats(storeId) }
             }.onSuccess { summary ->

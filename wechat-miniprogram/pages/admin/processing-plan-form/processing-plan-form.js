@@ -5,6 +5,7 @@ import {
   updateProcessingPlan
 } from '../../../api/admin';
 import { getUser } from '../../../utils/auth';
+import { getGlobalStoreId } from '../../../utils/store-scope';
 import { PICKUP_METHOD_OPTIONS, pickupMethodText } from '../../../utils/format';
 
 const PRIORITY_OPTIONS = [
@@ -29,7 +30,12 @@ function todayText() {
 }
 
 function prescriptionLabel(item) {
-  return `${item.prescriptionNo} · ${item.customerName} · ${item.phone || '无手机号'}`;
+  if (!item) return '';
+  return `${item.prescriptionNo || '-'} · ${item.customerName || '-'} · ${item.phone || '无手机号'}`;
+}
+
+function isDecoctionType(processType) {
+  return processType?.code === 'DECOCTION' || processType?.name === '代煎';
 }
 
 Page({
@@ -109,10 +115,13 @@ Page({
       getDictionaries('ProcessType'),
       getDictionaries('NotifyType')
     ]);
-    const defaultNotifyType = (notifyTypes || []).find((item) => item.code === 'NONE');
+    const sortedNotifyTypes = (notifyTypes || []).length
+      ? [...notifyTypes].sort((left, right) => (left.code === 'NONE' ? -1 : right.code === 'NONE' ? 1 : 0))
+      : [];
+    const defaultNotifyType = sortedNotifyTypes.find((item) => item.code === 'NONE') || sortedNotifyTypes[0];
     this.setData({
       processTypes: processTypes || [],
-      notifyTypes: notifyTypes || [],
+      notifyTypes: sortedNotifyTypes,
       'form.notifyType': defaultNotifyType?.id ?? null,
       'form.notifyTypeName': defaultNotifyType?.name || '不提醒'
     });
@@ -120,14 +129,18 @@ Page({
   },
 
   async loadPrescriptions(keyword = '') {
+    const seq = (this._rxSeq = (this._rxSeq || 0) + 1);
     this.setData({ searching: true });
     try {
+      const storeId = getGlobalStoreId();
       const data = await getPrescriptions({
         page: 1,
         pageSize: 100,
         status: 0,
+        ...(storeId ? { storeId } : {}),
         keyword: String(keyword || '').trim()
       });
+      if (seq !== this._rxSeq) return;
       let prescriptions = (data.list || []).map((item) => ({
         ...item,
         label: prescriptionLabel(item)
@@ -145,7 +158,9 @@ Page({
       }
       this.setData({ prescriptions });
     } finally {
-      this.setData({ searching: false });
+      if (seq === this._rxSeq) {
+        this.setData({ searching: false });
+      }
     }
   },
 
@@ -201,7 +216,7 @@ Page({
     this.setData({
       prescriptionIndex,
       processTypeIndex,
-      isDecoction: plan.processType?.code === 'DECOCTION',
+      isDecoction: isDecoctionType(plan.processType),
       notifyTypeIndex,
       priorityIndex,
       scheduleIndex,
@@ -209,7 +224,11 @@ Page({
       pickupMethodIndex,
       form: {
         prescriptionId: Number(plan.prescriptionId),
-        prescriptionLabel: prescriptionLabel(plan.prescription),
+        prescriptionLabel: plan.prescription
+          ? prescriptionLabel(plan.prescription)
+          : plan.prescriptionId
+            ? `处方 #${plan.prescriptionId}`
+            : '',
         processTypeId: Number(plan.processTypeId),
         processTypeName: plan.processType?.name || '',
         batchNo: Number(plan.batchNo),
@@ -223,10 +242,11 @@ Page({
         processDate: plan.processDate
           ? String(plan.processDate).slice(0, 10)
           : todayText(),
-        notifyType: Number(plan.notifyType) || null,
+        notifyType:
+          Number(plan.notifyType) || this.data.form.notifyType || null,
         notifyTypeName: plan.notifyType
-          ? this.data.notifyTypes[notifyTypeIndex]?.name || plan.notifyType
-          : '不提醒',
+          ? this.data.notifyTypes[notifyTypeIndex]?.name || String(plan.notifyType)
+          : this.data.form.notifyTypeName || '不提醒',
         paymentStatus: Number(plan.paymentStatus) === 0 ? 0 : 1,
         paymentText: PAYMENT_OPTIONS[paymentIndex].label,
         pickupMethod: plan.pickupMethod === null || plan.pickupMethod === undefined
@@ -256,19 +276,24 @@ Page({
   onPrescriptionChange(e) {
     const prescriptionIndex = Number(e.detail.value);
     const item = this.data.prescriptions[prescriptionIndex];
+    if (!item) return;
+    const nextBatchNo =
+      Math.max(0, ...(item.plans || []).map((plan) => Number(plan.batchNo) || 0)) + 1;
     this.setData({
       prescriptionIndex,
       'form.prescriptionId': item.id,
-      'form.prescriptionLabel': item.label
+      'form.prescriptionLabel': item.label,
+      ...(!this.data.isEdit ? { 'form.batchNo': nextBatchNo } : {})
     });
   },
 
   onProcessTypeChange(e) {
     const processTypeIndex = Number(e.detail.value);
     const item = this.data.processTypes[processTypeIndex];
+    if (!item) return;
     this.setData({
       processTypeIndex,
-      isDecoction: item.code === 'DECOCTION',
+      isDecoction: isDecoctionType(item),
       'form.processTypeId': item.id,
       'form.processTypeName': item.name
     });
@@ -277,6 +302,7 @@ Page({
   onPriorityChange(e) {
     const priorityIndex = Number(e.detail.value);
     const item = PRIORITY_OPTIONS[priorityIndex];
+    if (!item) return;
     this.setData({
       priorityIndex,
       'form.priority': item.value,
@@ -287,6 +313,7 @@ Page({
   onScheduleChange(e) {
     const scheduleIndex = Number(e.detail.value);
     const item = SCHEDULE_OPTIONS[scheduleIndex];
+    if (!item) return;
     this.setData({
       scheduleIndex,
       'form.scheduleType': item.value,
@@ -301,6 +328,7 @@ Page({
   onNotifyTypeChange(e) {
     const notifyTypeIndex = Number(e.detail.value);
     const item = this.data.notifyTypes[notifyTypeIndex];
+    if (!item) return;
     this.setData({
       notifyTypeIndex,
       'form.notifyType': item.id,
@@ -311,6 +339,7 @@ Page({
   onPaymentChange(e) {
     const paymentIndex = Number(e.detail.value);
     const item = PAYMENT_OPTIONS[paymentIndex];
+    if (!item) return;
     this.setData({
       paymentIndex,
       'form.paymentStatus': item.value,
@@ -321,6 +350,7 @@ Page({
   onPickupMethodChange(e) {
     const pickupMethodIndex = Number(e.detail.value);
     const item = PICKUP_METHOD_OPTIONS[pickupMethodIndex];
+    if (!item) return;
     this.setData({
       pickupMethodIndex,
       'form.pickupMethod': item.value,
@@ -330,6 +360,7 @@ Page({
   },
 
   async submit() {
+    if (this.data.loading) return;
     const form = this.data.form;
     const batchNo = Number(form.batchNo);
     const totalDose = Number(form.totalDose);

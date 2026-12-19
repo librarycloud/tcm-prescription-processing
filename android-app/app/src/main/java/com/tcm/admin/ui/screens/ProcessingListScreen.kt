@@ -49,9 +49,11 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,10 +91,12 @@ internal fun ProcessingScreenV2(
     val plansItems = viewModel.plansFlow.collectAsLazyPagingItems()
     val pickupItems = viewModel.pickupFlow.collectAsLazyPagingItems()
 
-    var lastAutoKeyword by remember { mutableStateOf("") }
     var generatePackagePlan by remember { mutableStateOf<JSONObject?>(null) }
     var quickScanTargetPlan by remember { mutableStateOf<JSONObject?>(null) }
     var quickScanPromptData by remember { mutableStateOf<QuickScanPromptData?>(null) }
+    var cancelTargetPlan by remember { mutableStateOf<JSONObject?>(null) }
+    var noticeTargetPlan by remember { mutableStateOf<JSONObject?>(null) }
+    var actionBusy by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -108,6 +112,9 @@ internal fun ProcessingScreenV2(
                     plan = targetPlan,
                     scanned = scanned,
                     onSuccess = { msg ->
+                        ApiClient.clearResponseCache(context)
+                        plansItems.refresh()
+                        viewModel.refreshStats(selectedStoreId)
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     },
                     onPrompt = { prompt ->
@@ -126,8 +133,10 @@ internal fun ProcessingScreenV2(
     }
 
     val reloadRevision = rememberListReloadRevision("processing")
+    var lastHandledRevision by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(reloadRevision) {
-        if (reloadRevision > 0) {
+        if (reloadRevision > lastHandledRevision) {
+            lastHandledRevision = reloadRevision
             com.tcm.admin.ApiClient.clearResponseCache(context)
             plansItems.refresh()
             pickupItems.refresh()
@@ -137,19 +146,6 @@ internal fun ProcessingScreenV2(
 
     LaunchedEffect(selectedStoreId, activeView, pickupStatus, mode) {
         viewModel.refreshStats(selectedStoreId)
-    }
-
-    LaunchedEffect(keyword, mode) {
-        val term = keyword.trim()
-        if (!shouldAutoSearchQuery(term)) {
-            lastAutoKeyword = ""
-            return@LaunchedEffect
-        }
-        kotlinx.coroutines.delay(300)
-        if (keyword.trim() == term && lastAutoKeyword != term) {
-            lastAutoKeyword = term
-            if (mode == "plans") plansItems.refresh() else pickupItems.refresh()
-        }
     }
 
     val currentRefreshState = if (mode == "plans") plansItems.loadState.refresh else pickupItems.loadState.refresh
@@ -305,9 +301,11 @@ internal fun ProcessingScreenV2(
                         Spacer(Modifier.height(14.dp))
                     } else {
                         // In "pickup" mode, show pickup stats
+                        val pendingPickupStat = stat(stats, "pendingCount").takeIf { it != "-" } ?: stat(stats, "pickupWaitingCount")
+                        val pickedPickupStat = stat(stats, "pickedCount").takeIf { it != "-" } ?: stat(stats, "pickupReceivedCount")
                         val pickupStatItems = listOf(
-                            "待领取" to (stat(stats, "pickupWaitingCount") to 0),
-                            "已领取" to ("" to 1),
+                            "待领取" to (pendingPickupStat to 0),
+                            "已领取" to (pickedPickupStat to 1),
                         )
 
                         Row(
@@ -372,13 +370,9 @@ internal fun ProcessingScreenV2(
                         value = keyword,
                         onValueChange = {
                             if (mode == "plans") viewModel.plansKeyword.value = it else viewModel.pickupKeyword.value = it
-                            if (it.isBlank()) {
-                                if (mode == "plans") plansItems.refresh() else pickupItems.refresh()
-                            }
                         },
                         placeholder = "搜索顾客姓名、手机号或备注",
                         onSearch = {
-                            lastAutoKeyword = keyword.trim()
                             if (mode == "plans") plansItems.refresh() else pickupItems.refresh()
                         },
                     )
@@ -426,16 +420,24 @@ internal fun ProcessingScreenV2(
                             val customerName = plan.displayField("customerName", "").ifBlank { prescription?.displayField("customerName") ?: "-" }
                             val phone = plan.displayField("customerPhone", "").ifBlank { prescription?.displayField("phone") ?: "-" }
                             val doctorName = plan.displayField("doctorName", "").ifBlank { prescription?.optJSONObject("doctor")?.displayField("name") ?: "-" }
-                            val isUrgent = plan.optBoolean("isUrgent") || plan.optInt("isUrgent") == 1
+                            val isUrgent = plan.optBoolean("isUrgent") || plan.optInt("isUrgent") == 1 || plan.optInt("priority", 0) > 0
                             val status = plan.optInt("status")
+                            val scheduleType = plan.optInt("scheduleType", 1)
+                            val currentStage = plan.optInt("currentStage", 1)
+                            val dispensingCompletedAt = plan.displayField("dispensingCompletedAt", "")
+                            val canCancel = status == ProcessingPlanStatus.WAITING.code ||
+                                (status == ProcessingPlanStatus.IN_PROGRESS.code && currentStage <= 1 && dispensingCompletedAt.isBlank())
                             val batchNo = plan.optInt("batchNo", 1)
                             val totalDose = plan.optInt("totalDose", 0)
                             val bagCount = plan.optInt("bagCount", 0)
                             val volumeMl = plan.optInt("volumeMl", 0)
                             val pickupMethod = plan.optInt("pickupMethod", 0)
                             val scheduleDate = serverDateOnly(plan.opt("processDate"), "")
-                            val isDecoction = processType?.displayField("name", "")?.contains("煎") == true || plan.displayField("processTypeName", "").contains("煎")
-                            val packageCreated = plan.optBoolean("packageCreated") || plan.optInt("packageId", 0) > 0
+                            val isDecoction = isDecoctionProcessType(
+                                processType?.displayField("code", "") ?: plan.displayField("processTypeCode", ""),
+                                processType?.displayField("name", "") ?: plan.displayField("processTypeName", ""),
+                            )
+                            val packageCreated = plan.optBoolean("packageCreated") || plan.optInt("packageId", 0) > 0 || plan.optJSONObject("package") != null
 
                             AppCard(
                                 modifier = Modifier.padding(bottom = 12.dp),
@@ -526,27 +528,46 @@ internal fun ProcessingScreenV2(
                                     }
 
                                     if (status == ProcessingPlanStatus.WAITING.code) {
-                                        Button(
-                                            onClick = {
-                                                scope.launch {
-                                                    runCatching { withContext(Dispatchers.IO) { ApiClient.transitionPlan(plan.optInt("id"), 1) } }
-                                                        .onSuccess { plansItems.refresh(); viewModel.refreshStats(selectedStoreId) }
-                                                        .onFailure { Toast.makeText(context, it.message ?: "开始加工失败", Toast.LENGTH_SHORT).show() }
-                                                }
-                                            },
-                                            modifier = Modifier.heightIn(min = 32.dp).defaultMinSize(minWidth = 44.dp, minHeight = 32.dp),
-                                            shape = RoundedCornerShape(6.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Primary),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        ) {
-                                            Text("开始加工", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                        if (scheduleType == 2) {
+                                            Button(
+                                                enabled = !actionBusy,
+                                                onClick = { noticeTargetPlan = plan },
+                                                modifier = Modifier.heightIn(min = 32.dp).defaultMinSize(minWidth = 44.dp, minHeight = 32.dp),
+                                                shape = RoundedCornerShape(6.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = Primary),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Text("收到通知", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                            }
+                                        } else {
+                                            Button(
+                                                enabled = !actionBusy,
+                                                onClick = {
+                                                    actionBusy = true
+                                                    scope.launch {
+                                                        runCatching { withContext(Dispatchers.IO) { ApiClient.transitionPlan(plan.optInt("id"), 1) } }
+                                                            .onSuccess { plansItems.refresh(); viewModel.refreshStats(selectedStoreId) }
+                                                            .onFailure { Toast.makeText(context, it.message ?: "开始加工失败", Toast.LENGTH_SHORT).show() }
+                                                        actionBusy = false
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 32.dp).defaultMinSize(minWidth = 44.dp, minHeight = 32.dp),
+                                                shape = RoundedCornerShape(6.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = Primary),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Text("开始加工", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                            }
                                         }
                                         OutlinedButton(
+                                            enabled = !actionBusy,
                                             onClick = {
+                                                actionBusy = true
                                                 scope.launch {
                                                     runCatching { withContext(Dispatchers.IO) { ApiClient.delayPlan(plan.optInt("id"), 1) } }
                                                         .onSuccess { plansItems.refresh(); viewModel.refreshStats(selectedStoreId) }
                                                         .onFailure { Toast.makeText(context, it.message ?: "延期失败", Toast.LENGTH_SHORT).show() }
+                                                    actionBusy = false
                                                 }
                                             },
                                             modifier = Modifier.heightIn(min = 32.dp).defaultMinSize(minWidth = 44.dp, minHeight = 32.dp),
@@ -597,15 +618,10 @@ internal fun ProcessingScreenV2(
                                         }
                                     }
 
-                                    if (status in listOf(0, 1)) {
+                                    if (canCancel) {
                                         OutlinedButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    runCatching { withContext(Dispatchers.IO) { ApiClient.cancelPlan(plan.optInt("id"), "管理员取消") } }
-                                                        .onSuccess { plansItems.refresh(); viewModel.refreshStats(selectedStoreId) }
-                                                        .onFailure { Toast.makeText(context, it.message ?: "取消失败", Toast.LENGTH_SHORT).show() }
-                                                }
-                                            },
+                                            enabled = !actionBusy,
+                                            onClick = { cancelTargetPlan = plan },
                                             modifier = Modifier.heightIn(min = 32.dp).defaultMinSize(minWidth = 44.dp, minHeight = 32.dp),
                                             shape = RoundedCornerShape(6.dp),
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger),
@@ -648,11 +664,7 @@ internal fun ProcessingScreenV2(
                                 modifier = Modifier.padding(bottom = 12.dp),
                                 onClick = { onNavigate(Route.PackageDetail(RouteParams.put(item))) },
                                 onVerify = {
-                                    scope.launch {
-                                        runCatching { withContext(Dispatchers.IO) { ApiClient.verifyPackage(item.code, 0, "") } }
-                                            .onSuccess { pickupItems.refresh(); viewModel.refreshStats(selectedStoreId) }
-                                            .onFailure { Toast.makeText(context, it.message ?: "核销失败", Toast.LENGTH_SHORT).show() }
-                                    }
+                                    onNavigate(Route.PackageVerify(item.code))
                                 },
                             )
                         }
@@ -725,6 +737,86 @@ internal fun ProcessingScreenV2(
             )
         }
 
+        cancelTargetPlan?.let { target ->
+            val customerName = target.displayField("customerName", "").ifBlank {
+                target.optJSONObject("prescription")?.displayField("customerName", "") ?: "该顾客"
+            }
+            AlertDialog(
+                onDismissRequest = { if (!actionBusy) cancelTargetPlan = null },
+                title = { Text("确认取消加工计划") },
+                text = { Text("确认取消 $customerName 的加工计划（${target.displayField("planCode", "-")}）吗？") },
+                confirmButton = {
+                    Button(
+                        enabled = !actionBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Danger),
+                        onClick = {
+                            val planId = target.optInt("id")
+                            cancelTargetPlan = null
+                            actionBusy = true
+                            scope.launch {
+                                runCatching { withContext(Dispatchers.IO) { ApiClient.cancelPlan(planId, "管理员取消") } }
+                                    .onSuccess { plansItems.refresh(); viewModel.refreshStats(selectedStoreId) }
+                                    .onFailure { Toast.makeText(context, it.message ?: "取消失败", Toast.LENGTH_SHORT).show() }
+                                actionBusy = false
+                            }
+                        },
+                    ) { Text("确认取消") }
+                },
+                dismissButton = {
+                    TextButton(enabled = !actionBusy, onClick = { cancelTargetPlan = null }) {
+                        Text("返回")
+                    }
+                },
+            )
+        }
+
+        noticeTargetPlan?.let { target ->
+            AlertDialog(
+                onDismissRequest = { if (!actionBusy) noticeTargetPlan = null },
+                title = { Text("收到顾客通知") },
+                text = { Text("请选择安排加工的日期：") },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !actionBusy,
+                            onClick = {
+                                val planId = target.optInt("id")
+                                val dateStr = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString()
+                                noticeTargetPlan = null
+                                actionBusy = true
+                                scope.launch {
+                                    runCatching { withContext(Dispatchers.IO) { ApiClient.receiveNotice(planId, JSONObject().put("processDate", dateStr)) } }
+                                        .onSuccess { plansItems.refresh(); viewModel.refreshStats(selectedStoreId) }
+                                        .onFailure { Toast.makeText(context, it.message ?: "操作失败", Toast.LENGTH_SHORT).show() }
+                                    actionBusy = false
+                                }
+                            },
+                        ) { Text("今天加工") }
+                        Button(
+                            enabled = !actionBusy,
+                            onClick = {
+                                val planId = target.optInt("id")
+                                val dateStr = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).plusDays(1).toString()
+                                noticeTargetPlan = null
+                                actionBusy = true
+                                scope.launch {
+                                    runCatching { withContext(Dispatchers.IO) { ApiClient.receiveNotice(planId, JSONObject().put("processDate", dateStr)) } }
+                                        .onSuccess { plansItems.refresh(); viewModel.refreshStats(selectedStoreId) }
+                                        .onFailure { Toast.makeText(context, it.message ?: "操作失败", Toast.LENGTH_SHORT).show() }
+                                    actionBusy = false
+                                }
+                            },
+                        ) { Text("明天加工") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(enabled = !actionBusy, onClick = { noticeTargetPlan = null }) {
+                        Text("取消")
+                    }
+                },
+            )
+        }
+
         quickScanPromptData?.let { promptData ->
             QuickScanPromptDialog(
                 data = promptData,
@@ -736,6 +828,9 @@ internal fun ProcessingScreenV2(
                 },
                 onEquipmentScanned = {
                     quickScanPromptData = null
+                    ApiClient.clearResponseCache(context)
+                    plansItems.refresh()
+                    viewModel.refreshStats(selectedStoreId)
                 },
                 onNavigatePlan = { targetPlan ->
                     quickScanPromptData = null
